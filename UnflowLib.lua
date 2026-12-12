@@ -2122,33 +2122,43 @@ function VantixUI:CreateWindow(config)
 			CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y, ZIndex = 6,
 		}, tab.content)
 		registerThemeUpdater(function() scroll.ScrollBarImageColor3 = K.border end, scroll)
-		pad(scroll, 12, 12, 12, 14)
+		pad(scroll, 0, 0, 12, 14)
+		list(scroll, 0, Enum.FillDirection.Vertical, {HorizontalAlignment = Enum.HorizontalAlignment.Center})
 		page.scroll = scroll
 
-		local cols = frame(scroll, {name = "Cols", trans = 1, size = UDim2.new(1, 0, 0, 0), z = 6})
+		local cols = frame(scroll, {name = "Cols", trans = 1, size = UDim2.new(1, -24, 0, 0), z = 6})
 		cols.AutomaticSize = Enum.AutomaticSize.Y
 		list(cols, 10, Enum.FillDirection.Horizontal, {VerticalAlignment = Enum.VerticalAlignment.Top})
 
 		local columns = {}
-		for i = 1, TWO_COL and 2 or 1 do
-			local c = frame(cols, {name = "Col" .. i, trans = 1,
-				size = TWO_COL and UDim2.new(0.5, -5, 0, 0) or UDim2.new(1, 0, 0, 0), z = 6})
+		for i = 1, 2 do
+			local c = frame(cols, {name = "Col" .. i, trans = 1, size = UDim2.new(0.5, -5, 0, 0), z = 6})
 			c.AutomaticSize = Enum.AutomaticSize.Y
 			c.LayoutOrder = i
 			list(c, 10)
 			columns[i] = c
 		end
-		local nextCol = 1
+
+		-- 1 or 2 columns depending on the current width, recalculated on every resize
+		local function relayout()
+			local two = scroll.AbsoluteSize.X >= 470
+			columns[1].Size = two and UDim2.new(0.5, -5, 0, 0) or UDim2.new(1, 0, 0, 0)
+			columns[2].Visible = two
+			for i, cd in ipairs(page.cards) do
+				local idx = two and (cd.col or ((i - 1) % 2 + 1)) or 1
+				local target = columns[math.clamp(idx, 1, 2)]
+				if cd.frame.Parent ~= target then cd.frame.Parent = target end
+			end
+		end
+		scroll:GetPropertyChangedSignal("AbsoluteSize"):Connect(relayout)
 
 		local card, cardData
 		local rowCounter = 0
 
 		local function newCard(title, subtitle, opts)
 			opts = opts or {}
-			local col = columns[opts.Column or 0] or columns[nextCol]
-			if not opts.Column then nextCol = nextCol % #columns + 1 end
 			rowCounter += 1
-			card = frame(col, {name = "Card_" .. (title or rowCounter), colorKey = "surface", trans = CARD_T,
+			card = frame(columns[1], {name = "Card_" .. (title or rowCounter), colorKey = "surface", trans = CARD_T,
 				size = UDim2.new(1, 0, 0, 0), z = 7})
 			card.AutomaticSize = Enum.AutomaticSize.Y
 			card.LayoutOrder = rowCounter
@@ -2156,21 +2166,29 @@ function VantixUI:CreateWindow(config)
 			brd(card, "border", 1, 0.45)
 			list(card, 0)
 			pad(card, 0, 0, 2, 4)
-			cardData = {frame = card, items = {}, text = string.lower((title or "") .. " " .. (subtitle or ""))}
+			cardData = {frame = card, items = {}, col = opts.Column, text = string.lower((title or "") .. " " .. (subtitle or ""))}
 			table.insert(page.cards, cardData)
+			relayout()
 
 			local section = {}
 			if title and title ~= "" then
 				local hH = subtitle and 44 or 34
 				local head = frame(card, {name = "Head", trans = 1, size = UDim2.new(1, 0, 0, hH), z = 8})
 				head.LayoutOrder = 0
-				lbl(head, {text = title, font = Enum.Font.BuilderSansBold, size = 13,
-					sz = UDim2.new(1, -(ROW_PAD * 2 + (opts.Toggle and 50 or 0)), 0, 18),
-					pos = UDim2.new(0, ROW_PAD, 0, subtitle and 8 or 8), z = 9}).TextTruncate = Enum.TextTruncate.AtEnd
+				local ix = (opts.Icon and lucide and getLucide(opts.Icon) ~= "") and 22 or 0
+				if ix > 0 then
+					img(head, {name = "Icon", img = getLucide(opts.Icon), colorKey = "sub", sz = UDim2.new(0, 15, 0, 15),
+						pos = UDim2.new(0, ROW_PAD, 0, subtitle and 9 or 9), z = 9})
+				end
+				local tl = lbl(head, {text = title, font = Enum.Font.BuilderSansBold, size = 13,
+					sz = UDim2.new(1, -(ROW_PAD * 2 + ix + (opts.Toggle and 50 or 0)), 0, 18),
+					pos = UDim2.new(0, ROW_PAD + ix, 0, 8), z = 9})
+				tl.TextTruncate = Enum.TextTruncate.AtEnd
+				cardData.titleLbl = tl
 				if subtitle then
 					lbl(head, {text = subtitle, font = Enum.Font.BuilderSans, size = 10, colorKey = "muted",
-						sz = UDim2.new(1, -(ROW_PAD * 2 + (opts.Toggle and 50 or 0)), 0, 14),
-						pos = UDim2.new(0, ROW_PAD, 0, 26), z = 9}).TextTruncate = Enum.TextTruncate.AtEnd
+						sz = UDim2.new(1, -(ROW_PAD * 2 + ix + (opts.Toggle and 50 or 0)), 0, 14),
+						pos = UDim2.new(0, ROW_PAD + ix, 0, 26), z = 9}).TextTruncate = Enum.TextTruncate.AtEnd
 				end
 				if opts.Toggle then
 					local holder = frame(head, {name = "Ctl", trans = 1, size = UDim2.new(0, 38, 0, 20),
@@ -2314,14 +2332,17 @@ function VantixUI:CreateWindow(config)
 			local function refreshCtl()
 				local w = 38
 				if chipBtn then
-					local txt = bindKey and (bindMode == "Hold" and ("Hold " .. keyName(bindKey)) or keyName(bindKey)) or "None"
-					chipLbl.Text = txt
-					chipLbl.TextColor3 = bindKey and K.text or K.muted
-					local tx = textW(txt, 10) + 18
-					chipBtn.Size = UDim2.new(0, tx, 0, 20)
-					w += tx + 6
-				elseif spacer then
-					w += 0
+					if bindKey or opts.Keybind == true then
+						local txt = bindKey and (bindMode == "Hold" and ("Hold " .. keyName(bindKey)) or keyName(bindKey)) or "None"
+						chipLbl.Text = txt
+						chipLbl.TextColor3 = bindKey and K.text or K.muted
+						local tx = textW(txt, 10) + 18
+						chipBtn.Size = UDim2.new(0, tx, 0, 20)
+						chipBtn.Visible = true
+						w += tx + 6
+					else
+						chipBtn.Visible = false
+					end
 				end
 				ctl.Size = UDim2.new(0, w, 0, 22)
 			end
@@ -2357,6 +2378,10 @@ function VantixUI:CreateWindow(config)
 				}
 				table.insert(boundToggles, bindObj)
 				chipBtn.MouseButton1Click:Connect(function() openKeyPop(bindObj, chipBtn) end)
+				-- right click the row to set a key
+				r.InputBegan:Connect(function(inp)
+					if inp.UserInputType == Enum.UserInputType.MouseButton2 then openKeyPop(bindObj, r) end
+				end)
 			end
 			refreshCtl()
 			fitRow(r, ctl)
@@ -2483,7 +2508,14 @@ function VantixUI:CreateWindow(config)
 		end
 
 		function Page:AddLabel(text, iconName)
-			ensureCard()
+			if not card then
+				newCard(text, nil, {Icon = iconName})
+				local tl = cardData.titleLbl
+				return {
+					Set = function(_, nt) if tl then tl.Text = nt end end,
+					Get = function() return tl and tl.Text or "" end,
+				}
+			end
 			local r = frame(card, {name = "LblRow", trans = 1, size = UDim2.new(1, 0, 0, 26), z = 8})
 			r.LayoutOrder = #cardData.items + 1
 			addItem(r, text)
