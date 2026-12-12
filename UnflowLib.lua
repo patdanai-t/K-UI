@@ -114,7 +114,7 @@ local function isMobile()
 	return UIS.TouchEnabled and not UIS.MouseEnabled or vp.X < 600
 end
 
-local LOGO_ASSET = "110034487018208"
+local LOGO_ASSET = "123351481886641"
 local function assetImage(id)
 	id = tostring(id)
 	if id == LOGO_ASSET and canCustom then
