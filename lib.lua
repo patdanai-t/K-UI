@@ -36,24 +36,30 @@ local create = Helpers.Create
 
 local Button = Control.Extend()
 
+-- Options: Title, Description, Callback, Color, Height, plus either Width (pixels) or WidthScale (0..1).
 function Button.new(ctx: any, parent: Instance, options: any): any
 	local theme = ctx.Theme
+	local typo = theme.Typography
 	local described = options.Description ~= nil
-	local self = Control.new(Button, ctx, parent, options, if described then 42 else theme.Height.Control)
+	local height = options.Height or (if described then theme.Height.Button + 8 else theme.Height.Button)
+	local self = Control.new(Button, ctx, parent, options, height)
 	self.Instance.Name = options.Title or "Button"
 	local idle = options.Color or theme.SurfaceSecondary
+	local stroke = Helpers.Stroke(theme.Border)
 	local button = create("TextButton", {
 		Text = "",
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.new(options.WidthScale or 1, 0, 1, 0),
+		Size = if options.Width then UDim2.new(0, options.Width, 1, 0) else UDim2.new(options.WidthScale or 1, 0, 1, 0),
 		BackgroundColor3 = idle,
 		Parent = self.Instance,
-	}, { Helpers.Corner(theme.Radius.Small), Helpers.Stroke(theme.Border) })
+	}, { Helpers.Corner(theme.Radius.Small), stroke })
 	self.button = button
 	self.title = self:Label({
 		Parent = button,
 		Text = options.Title or "Button",
+		FontFace = typo.Button.Font,
+		TextSize = typo.Button.Size,
 		TextXAlignment = Enum.TextXAlignment.Center,
 		Size = UDim2.fromScale(1, if described then 0.55 else 1),
 	})
@@ -61,11 +67,12 @@ function Button.new(ctx: any, parent: Instance, options: any): any
 		self:Label({
 			Parent = button,
 			Text = options.Description,
+			FontFace = typo.Description.Font,
 			TextColor3 = theme.SubText,
-			TextSize = theme.TextSize.Small,
+			TextSize = typo.Description.Size,
 			TextXAlignment = Enum.TextXAlignment.Center,
 			Position = UDim2.fromScale(0, 0.5),
-			Size = UDim2.fromScale(1, 0.45),
+			Size = UDim2.fromScale(1, 0.4),
 		})
 	end
 	self:Track(button)
@@ -74,6 +81,14 @@ function Button.new(ctx: any, parent: Instance, options: any): any
 	end, function()
 		return theme.Hover
 	end, true)
+	self.maid:Give(button.MouseEnter:Connect(function()
+		if button.Active then
+			ctx.Animation:Play(stroke, { Color = theme.BorderHover }, theme.Duration.Fast)
+		end
+	end))
+	self.maid:Give(button.MouseLeave:Connect(function()
+		ctx.Animation:Play(stroke, { Color = theme.Border }, theme.Duration.Fast)
+	end))
 	self.maid:Give(button.Activated:Connect(function()
 		if not self.Disabled then
 			self.Changed:Fire()
@@ -97,6 +112,9 @@ local Helpers = require(Root.Utilities.Helpers)
 local create = Helpers.Create
 
 local Geometry = require(Root.Utilities.Geometry)
+
+local DEFAULT_DIAMETER = 210
+local LABEL_BAND = 48 -- vertical room around the disc for the FRONT marker
 
 -- Value = { Left = 0..180, Right = 0..180, Area = 0..100 }
 local CircularControl = Control.Extend()
@@ -159,8 +177,8 @@ end
 
 function CircularControl.new(ctx: any, parent: Instance, options: any): any
 	local theme = ctx.Theme
-	local diameter: number = options.Size or 180
-	local self = Control.new(CircularControl, ctx, parent, options, diameter + 56)
+	local diameter: number = options.Size or DEFAULT_DIAMETER
+	local self = Control.new(CircularControl, ctx, parent, options, diameter + LABEL_BAND)
 	local default = options.Default or {}
 	self.Value = {
 		Left = math.clamp(default.Left or 180, 0, 180),
@@ -216,7 +234,7 @@ function CircularControl.new(ctx: any, parent: Instance, options: any): any
 	end
 
 	if options.ShowHexGrid ~= false then
-		hexGrid(disc, inner, options.HexSize or 9, theme.Text)
+		hexGrid(disc, inner, options.HexSize or math.max(6, math.floor(diameter / 21)), theme.Text)
 	end
 	create("Frame", {
 		AnchorPoint = Vector2.new(0.5, 0),
@@ -248,22 +266,23 @@ function CircularControl.new(ctx: any, parent: Instance, options: any): any
 		})
 	end
 
-	local function direction(text: string, x: number, y: number, color: Color3)
+	local function direction(text: string, x: number, y: number, color: Color3, width: number)
 		self:Label({
 			Text = text,
-			TextSize = theme.TextSize.Small,
+			FontFace = theme.Typography.Status.Font,
+			TextSize = theme.Typography.Status.Size,
 			TextColor3 = color,
 			TextXAlignment = Enum.TextXAlignment.Center,
 			AnchorPoint = Vector2.new(0.5, 0.5),
 			Position = UDim2.new(0.5, x, 0.5, y),
-			Size = UDim2.fromOffset(40, 14),
+			Size = UDim2.fromOffset(width, 14),
 		})
 	end
-	local reach = diameter / 2 + 22
-	direction("FRONT", 0, -reach, theme.Text)
-	direction("▼", 0, -reach + 12, theme.Text)
-	direction("L", -reach - 4, 0, leftColor)
-	direction("R", reach + 4, 0, rightColor)
+	local reach = diameter / 2 + 16
+	direction("FRONT", 0, -reach, theme.Text, 40)
+	direction("▼", 0, -reach + 9, theme.Text, 40)
+	direction("L", -reach, 0, leftColor, 16)
+	direction("R", reach, 0, rightColor, 16)
 
 	local hit = create("TextButton", {
 		Text = "",
@@ -378,28 +397,44 @@ local create = Helpers.Create
 
 -- Expands inline, so it is never clipped by the scrolling column.
 local Dropdown = Control.Extend()
-local ITEM = 26
+local ITEM = 24
+local LIST_GAP = 4
 
 function Dropdown.new(ctx: any, parent: Instance, options: any): any
 	local theme = ctx.Theme
-	local self = Control.new(Dropdown, ctx, parent, options, theme.Height.Control)
+	local typo = theme.Typography
+	local rowHeight = theme.Height.Control
+	local self = Control.new(Dropdown, ctx, parent, options, rowHeight)
 	self.choices = options.Options or {}
 	self.Value = options.Default or self.choices[1]
 	self.Default = self.Value
 	self.Open = false
+	self.items = {} :: { [string]: any }
 	self.Instance.ClipsDescendants = true
 
-	self:Label({ Text = options.Title or "", TextColor3 = theme.SubText, Size = UDim2.new(0.45, 0, 0, 30) })
+	self:Label({ Text = options.Title or "", TextColor3 = theme.SubText, Size = UDim2.new(0.45, 0, 0, rowHeight) })
 	local head = create("TextButton", {
 		AnchorPoint = Vector2.new(1, 0),
 		Position = UDim2.fromScale(1, 0),
-		Size = UDim2.new(0.55, 0, 0, 30),
+		Size = UDim2.new(0.55, 0, 0, rowHeight),
 		BackgroundColor3 = theme.SurfaceSecondary,
-		FontFace = theme.Font.Medium,
-		TextSize = theme.TextSize.Small,
+		FontFace = typo.Component.Font,
+		TextSize = typo.Component.Size,
 		TextColor3 = theme.Text,
 		Parent = self.Instance,
-	}, { Helpers.Corner(theme.Radius.Small) })
+	}, { Helpers.Corner(theme.Radius.Small), Helpers.Stroke(theme.Border) })
+	create("TextLabel", {
+		Name = "Chevron",
+		BackgroundTransparency = 1,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -8, 0.5, 0),
+		Size = UDim2.fromOffset(10, 10),
+		FontFace = theme.Font.Regular,
+		TextSize = 8,
+		TextColor3 = theme.SubText,
+		Text = "▼",
+		Parent = head,
+	})
 	self.head = head
 	self:Track(head)
 	ctx.Animation:Interactive(self.maid, head, function()
@@ -415,15 +450,16 @@ function Dropdown.new(ctx: any, parent: Instance, options: any): any
 
 	for index, choice in self.choices do
 		local item = create("TextButton", {
-			Position = UDim2.new(0.45, 0, 0, 34 + (index - 1) * ITEM),
+			Position = UDim2.new(0.45, 0, 0, rowHeight + LIST_GAP + (index - 1) * ITEM),
 			Size = UDim2.new(0.55, 0, 0, ITEM - 2),
 			BackgroundColor3 = theme.Inset,
-			FontFace = theme.Font.Regular,
-			TextSize = theme.TextSize.Small,
+			FontFace = typo.Description.Font,
+			TextSize = typo.Description.Size,
 			TextColor3 = theme.SubText,
 			Text = choice,
 			Parent = self.Instance,
 		}, { Helpers.Corner(theme.Radius.Small) })
+		self.items[choice] = item
 		self:Track(item)
 		ctx.Animation:Interactive(self.maid, item, function()
 			return theme.Inset
@@ -438,12 +474,21 @@ function Dropdown.new(ctx: any, parent: Instance, options: any): any
 		end))
 	end
 	head.Text = tostring(self.Value or "-")
+	self:_markSelected()
 	return self:Ready()
+end
+
+function Dropdown:_markSelected()
+	for choice, item in self.items do
+		item.TextColor3 = if choice == self.Value then self.theme.Text else self.theme.SubText
+	end
 end
 
 function Dropdown:SetOpen(open: boolean)
 	self.Open = open
-	local height = if open then 34 + #self.choices * ITEM else self.theme.Height.Control
+	local height = if open
+		then self.theme.Height.Control + LIST_GAP + #self.choices * ITEM
+		else self.theme.Height.Control
 	self.ctx.Animation:Play(self.Instance, { Size = UDim2.new(self.Instance.Size.X.Scale, self.Instance.Size.X.Offset, 0, height) })
 end
 
@@ -457,6 +502,7 @@ function Dropdown:Set(value: string, silent: boolean?)
 	end
 	self.Value = value
 	self.head.Text = value
+	self:_markSelected()
 	self:Emit(value, silent)
 end
 
@@ -747,8 +793,13 @@ local Icons = require(Root.Utilities.Icons)
 
 local Slider = Control.Extend()
 
+local ROW = 16 -- title row height
+local THUMB = 12
+local TRACK = 3
+
 function Slider.new(ctx: any, parent: Instance, options: any): any
 	local theme = ctx.Theme
+	local typo = theme.Typography
 	local self = Control.new(Slider, ctx, parent, options, theme.Height.Slider)
 	self.Min = options.Min or 0
 	self.Max = options.Max or 100
@@ -758,15 +809,17 @@ function Slider.new(ctx: any, parent: Instance, options: any): any
 	self.Default = self.Value
 	local accent = options.AccentColor or theme.Accent
 	local reset = options.Resettable ~= false
-	local right = if reset then 20 else 0
+	local right = if reset then ROW + 4 else 0
 
-	self:Label({ Text = options.Title or "", TextColor3 = theme.SubText, Size = UDim2.new(1, -70, 0, 18) })
+	self:Label({ Text = options.Title or "", TextColor3 = theme.SubText, Size = UDim2.new(1, -70, 0, ROW) })
 	self.valueLabel = self:Label({
+		FontFace = typo.Value.Font,
+		TextSize = typo.Value.Size,
 		TextColor3 = options.ValueColor or theme.SubText,
 		TextXAlignment = Enum.TextXAlignment.Right,
 		AnchorPoint = Vector2.new(1, 0),
 		Position = UDim2.new(1, -right, 0, 0),
-		Size = UDim2.fromOffset(60, 18),
+		Size = UDim2.fromOffset(60, ROW),
 	})
 	if reset then
 		local button = create("TextButton", {
@@ -775,7 +828,7 @@ function Slider.new(ctx: any, parent: Instance, options: any): any
 			BackgroundTransparency = 1,
 			AnchorPoint = Vector2.new(1, 0),
 			Position = UDim2.fromScale(1, 0),
-			Size = UDim2.fromOffset(18, 18),
+			Size = UDim2.fromOffset(ROW, ROW),
 			Parent = self.Instance,
 		}, { Icons.Refresh(theme.SubText) })
 		self:Track(button)
@@ -791,28 +844,38 @@ function Slider.new(ctx: any, parent: Instance, options: any): any
 		Name = "Hit",
 		Text = "",
 		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(0, 18),
-		Size = UDim2.new(1, 0, 1, -18),
+		Position = UDim2.fromOffset(0, ROW),
+		Size = UDim2.new(1, 0, 1, -ROW),
 		Parent = self.Instance,
 	})
+	-- the track is inset by half a thumb on each side, so the thumb never leaves the hit area
 	self.track = create("Frame", {
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.new(1, -12, 0, 3),
+		Size = UDim2.new(1, -THUMB, 0, TRACK),
 		BackgroundColor3 = theme.SurfaceSecondary,
 		Parent = hit,
 	}, { Helpers.Round() })
-	self.fill = create("Frame", { BackgroundColor3 = accent, Parent = self.track }, { Helpers.Round() })
+	self.fill = create("Frame", { BackgroundColor3 = accent, Size = UDim2.fromScale(0, 1), Parent = self.track }, { Helpers.Round() })
 	self.thumb = create("Frame", {
 		AnchorPoint = Vector2.new(0.5, 0.5),
-		Size = UDim2.fromOffset(11, 11),
+		Size = UDim2.fromOffset(THUMB, THUMB),
 		BackgroundColor3 = theme.Knob,
 		ZIndex = 2,
 		Parent = self.track,
 	}, { Helpers.Round() })
+	local thumbScale = create("UIScale", { Parent = self.thumb })
 	self:_render(true)
 
 	self:Track(hit)
+	self.maid:Give(hit.MouseEnter:Connect(function()
+		if not self.Disabled then
+			ctx.Animation:Play(thumbScale, { Scale = 1.15 }, theme.Duration.Fast)
+		end
+	end))
+	self.maid:Give(hit.MouseLeave:Connect(function()
+		ctx.Animation:Play(thumbScale, { Scale = 1 }, theme.Duration.Fast)
+	end))
 	self.maid:Give(hit.InputBegan:Connect(function(input: InputObject)
 		if self.Disabled then
 			return
@@ -862,11 +925,14 @@ local create = Helpers.Create
 
 local Toggle = Control.Extend()
 
+local KNOB_INSET = 2
+
 function Toggle.new(ctx: any, parent: Instance, options: any): any
 	local theme = ctx.Theme
-	local size: Vector2 = options.Size or Vector2.new(34, 18)
+	local typo = theme.Typography
+	local size: Vector2 = options.Size or Vector2.new(30, 16)
 	local described = options.Description ~= nil
-	local self = Control.new(Toggle, ctx, parent, options, if described then 40 else theme.Height.Toggle)
+	local self = Control.new(Toggle, ctx, parent, options, if described then 36 else theme.Height.Toggle)
 	self.Value = options.Default == true
 	self.Default = self.Value
 	self.accent = options.AccentColor or theme.Accent
@@ -878,8 +944,9 @@ function Toggle.new(ctx: any, parent: Instance, options: any): any
 	if described then
 		self:Label({
 			Text = options.Description,
+			FontFace = typo.Description.Font,
 			TextColor3 = theme.SubText,
-			TextSize = theme.TextSize.Small,
+			TextSize = typo.Description.Size,
 			Position = UDim2.fromScale(0, 0.5),
 			Size = UDim2.new(1, -size.X - 8, 0.5, 0),
 		})
@@ -895,7 +962,7 @@ function Toggle.new(ctx: any, parent: Instance, options: any): any
 	}, { Helpers.Round() })
 	self.stroke = Helpers.Stroke(theme.Border)
 	self.stroke.Parent = self.track
-	self.knobSize = size.Y - 6
+	self.knobSize = size.Y - KNOB_INSET * 2
 	self.knob = create("Frame", {
 		AnchorPoint = Vector2.new(0, 0.5),
 		Size = UDim2.fromOffset(self.knobSize, self.knobSize),
@@ -923,7 +990,7 @@ function Toggle:_render(instant: boolean?)
 	local duration = if instant then 0 else theme.Duration.Normal
 	self.ctx.Animation:Play(self.track, { BackgroundColor3 = if on then self.accent else theme.SurfaceSecondary }, duration)
 	self.ctx.Animation:Play(self.knob, {
-		Position = if on then UDim2.new(1, -self.knobSize - 3, 0.5, 0) else UDim2.new(0, 3, 0.5, 0),
+		Position = if on then UDim2.new(1, -self.knobSize - KNOB_INSET, 0.5, 0) else UDim2.new(0, KNOB_INSET, 0.5, 0),
 		BackgroundColor3 = if on then theme.Knob else theme.SubText,
 	}, duration)
 end
@@ -1450,12 +1517,16 @@ local create = Helpers.Create
 
 local Section = {}
 
+local TITLE_HEIGHT = 18
+local DESCRIPTION_HEIGHT = 13
+
 -- options: Title, Description, Collapsible, DefaultExpanded, Status (Color3),
 -- Toggle = { Default, Callback, Flag }
 function Section.new(ctx: any, parent: Instance, options: any): any
 	local theme = ctx.Theme
-	local pad = theme.Spacing.Large
+	local typo = theme.Typography
 	local maid = Maid.new()
+	local described = options.Description ~= nil
 
 	local card = create("Frame", {
 		Name = options.Title or "Section",
@@ -1466,15 +1537,25 @@ function Section.new(ctx: any, parent: Instance, options: any): any
 	}, {
 		Helpers.Corner(theme.Radius.Medium),
 		Helpers.Stroke(theme.Border, theme.Stroke, 0.45),
-		Helpers.Padding(pad, pad),
-		Helpers.List(theme.Spacing.Small),
+		Helpers.Padding(theme.Spacing.LG, theme.Spacing.MD + 2),
+		Helpers.List(theme.Spacing.SM),
 	})
 	maid:Give(card)
+
+	-- Fill = true: the card is at least as tall as its column (Size acts as the minimum while
+	-- AutomaticSize is on). Meant for the only card in a column, so both panels end level.
+	if options.Fill and parent:IsA("ScrollingFrame") then
+		local function stretch()
+			card.Size = UDim2.new(1, 0, 0, math.max(0, math.floor(parent.AbsoluteSize.Y / ctx.Scale()) - 2))
+		end
+		maid:Give(parent:GetPropertyChangedSignal("AbsoluteSize"):Connect(stretch))
+		stretch()
+	end
 
 	local header = create("TextButton", {
 		Text = "",
 		BackgroundTransparency = 1,
-		Size = UDim2.new(1, 0, 0, if options.Description then 32 else 20),
+		Size = UDim2.new(1, 0, 0, if described then TITLE_HEIGHT + DESCRIPTION_HEIGHT else TITLE_HEIGHT),
 		LayoutOrder = 1,
 		Parent = card,
 	})
@@ -1483,7 +1564,7 @@ function Section.new(ctx: any, parent: Instance, options: any): any
 			BackgroundTransparency = 1,
 			Text = value,
 			TextXAlignment = Enum.TextXAlignment.Left,
-			Size = UDim2.new(1, -44, 0, 20),
+			Size = UDim2.new(1, -44, 0, TITLE_HEIGHT),
 			Parent = header,
 		}
 		for key, item in props do
@@ -1491,19 +1572,23 @@ function Section.new(ctx: any, parent: Instance, options: any): any
 		end
 		return create("TextLabel", base)
 	end
-	local title = text(options.Title or "", { FontFace = theme.Font.Bold, TextSize = theme.TextSize.Title, TextColor3 = theme.Text })
-	if options.Description then
+	local title = text(options.Title or "", {
+		FontFace = typo.Section.Font,
+		TextSize = typo.Section.Size,
+		TextColor3 = theme.Text,
+	})
+	if described then
 		text(options.Description, {
-			FontFace = theme.Font.Regular,
-			TextSize = theme.TextSize.Small,
+			FontFace = typo.Description.Font,
+			TextSize = typo.Description.Size,
 			TextColor3 = theme.SubText,
-			Position = UDim2.fromOffset(0, 18),
-			Size = UDim2.new(1, -44, 0, 14),
+			Position = UDim2.fromOffset(0, TITLE_HEIGHT - 1),
+			Size = UDim2.new(1, -44, 0, DESCRIPTION_HEIGHT),
 		})
 	end
 	if options.Status then
 		title.AutomaticSize = Enum.AutomaticSize.X
-		title.Size = UDim2.fromOffset(0, 20)
+		title.Size = UDim2.fromOffset(0, TITLE_HEIGHT)
 		local dot = create("Frame", {
 			AnchorPoint = Vector2.new(0, 0.5),
 			Size = UDim2.fromOffset(6, 6),
@@ -1511,7 +1596,7 @@ function Section.new(ctx: any, parent: Instance, options: any): any
 			Parent = header,
 		}, { Helpers.Round() })
 		local function follow()
-			dot.Position = UDim2.fromOffset(title.AbsoluteSize.X / ctx.Scale() + 8, 10)
+			dot.Position = UDim2.fromOffset(title.AbsoluteSize.X / ctx.Scale() + 7, TITLE_HEIGHT / 2)
 		end
 		maid:Give(title:GetPropertyChangedSignal("AbsoluteSize"):Connect(follow))
 		follow()
@@ -1529,7 +1614,7 @@ function Section.new(ctx: any, parent: Instance, options: any): any
 		AutomaticSize = Enum.AutomaticSize.Y,
 		Size = UDim2.fromScale(1, 0),
 		Parent = holder,
-	}, { Helpers.List(theme.Spacing.Small), Helpers.Padding(1, 1) })
+	}, { Helpers.List(theme.Spacing.SM), Helpers.Padding(1, 1) })
 
 	local self: any = Container.new(ctx, body)
 	self.Instance = card
@@ -1538,10 +1623,11 @@ function Section.new(ctx: any, parent: Instance, options: any): any
 	if options.Toggle then
 		local config = table.clone(options.Toggle)
 		config.Title = ""
+		config.Size = config.Size or Vector2.new(30, 16)
 		local toggle = Toggle.new(ctx, header, config)
 		toggle.Instance.AnchorPoint = Vector2.new(1, 0)
 		toggle.Instance.Position = UDim2.fromScale(1, 0)
-		toggle.Instance.Size = UDim2.fromOffset(36, 20)
+		toggle.Instance.Size = UDim2.fromOffset(34, TITLE_HEIGHT)
 		self.Toggle = toggle
 		maid:Give(toggle)
 	end
@@ -1679,8 +1765,8 @@ function Tab.new(ctx: any, parent: Instance, name: string, options: any): any
 		Visible = false,
 		Parent = parent,
 	})
-	local split = options.LeftWidth or 0.475
-	local gap = theme.Spacing.Small
+	local split = options.LeftWidth or theme.Layout.ColumnSplit
+	local gap = theme.Layout.Gutter
 	local function column(position: UDim2, size: UDim2): any
 		return create("ScrollingFrame", {
 			BackgroundTransparency = 1,
@@ -1689,7 +1775,7 @@ function Tab.new(ctx: any, parent: Instance, name: string, options: any): any
 			CanvasSize = UDim2.new(),
 			AutomaticCanvasSize = Enum.AutomaticSize.Y,
 			ScrollingDirection = Enum.ScrollingDirection.Y,
-			ScrollBarThickness = 3,
+			ScrollBarThickness = 2,
 			ScrollBarImageColor3 = theme.Border,
 			Parent = page,
 		}, { Helpers.List(gap), Helpers.Padding(1, 1) })
@@ -1717,10 +1803,10 @@ function Tab:CreateSection(options: any): any
 	local column = assert(self.Columns[side], "Column must be Left or Right")
 	local parent = column
 	local row = self._halfRow[side]
+	local gap = self.ctx.Theme.Layout.Gutter
 	if options.Half then
 		if not row then
 			self._order[side] += 1
-			local gap = self.ctx.Theme.Spacing.Small
 			row = {
 				frame = create("Frame", {
 					BackgroundTransparency = 1,
@@ -1741,7 +1827,7 @@ function Tab:CreateSection(options: any): any
 	local section = Section.new(self.ctx, parent, options)
 	if options.Half then
 		row.count += 1
-		section.Instance.Size = UDim2.new(0.5, -self.ctx.Theme.Spacing.Small / 2, 0, 0)
+		section.Instance.Size = UDim2.new(0.5, -gap / 2, 0, 0)
 		section.Instance.LayoutOrder = row.count
 		if row.count == 2 then
 			self._halfRow[side] = nil
@@ -1767,6 +1853,7 @@ end
 
 factories["UNFLOW/Core/Theme"] = function(script, require)
 -- Every color, size and timing token lives here.
+-- Old token names are kept (Surface, Spacing.Small, TextSize.Body ...) so untouched modules keep working.
 local Theme = {}
 
 local function rgb(r: number, g: number, b: number): Color3
@@ -1774,31 +1861,62 @@ local function rgb(r: number, g: number, b: number): Color3
 end
 
 local function dark(): { [string]: any }
+	local fonts = {
+		Regular = Font.fromEnum(Enum.Font.Gotham),
+		Medium = Font.fromEnum(Enum.Font.GothamMedium),
+		Bold = Font.fromEnum(Enum.Font.GothamBold),
+	}
 	return {
-		Background = rgb(15, 16, 19),
-		Surface = rgb(22, 24, 28),
-		SurfaceSecondary = rgb(28, 30, 35),
-		Inset = rgb(9, 10, 12),
-		Border = rgb(43, 46, 52),
-		Hover = rgb(38, 41, 48),
-		Text = rgb(235, 238, 243),
-		SubText = rgb(130, 136, 146),
-		Accent = rgb(55, 155, 225),
-		AccentSecondary = rgb(60, 195, 205),
-		Success = rgb(65, 190, 135),
+		Background = rgb(13, 14, 16),
+		Header = rgb(18, 19, 22),
+		Footer = rgb(16, 17, 20),
+		Surface = rgb(24, 25, 29), -- panel
+		SurfaceSecondary = rgb(29, 30, 34),
+		Inset = rgb(16, 17, 20), -- input
+		Border = rgb(43, 45, 50),
+		BorderHover = rgb(64, 68, 76),
+		Hover = rgb(38, 40, 46),
+		Text = rgb(235, 237, 241),
+		SubText = rgb(135, 139, 148),
+		Muted = rgb(100, 105, 114),
+		Accent = rgb(50, 155, 220),
+		AccentSecondary = rgb(55, 190, 205),
+		Success = rgb(65, 190, 140),
 		Warning = rgb(225, 175, 75),
 		Danger = rgb(225, 80, 100),
 		Knob = rgb(240, 243, 247),
 
-		Spacing = { Tight = 4, Small = 8, Medium = 12, Large = 16 },
-		Radius = { Small = 6, Medium = 8, Large = 10 },
-		TextSize = { Small = 11, Body = 13, Title = 14, Brand = 16 },
-		Font = {
-			Regular = Font.fromEnum(Enum.Font.Gotham),
-			Medium = Font.fromEnum(Enum.Font.GothamMedium),
-			Bold = Font.fromEnum(Enum.Font.GothamBold),
+		Spacing = {
+			XS = 4, SM = 6, MD = 10, LG = 14, XL = 18,
+			-- legacy names used by older modules
+			Tight = 4, Small = 6, Medium = 10, Large = 14,
 		},
-		Height = { Header = 52, Footer = 42, Control = 34, Slider = 40, Toggle = 28 },
+		Radius = { Small = 5, Medium = 7, Large = 10 },
+
+		-- single source for every text style: { Font, Size }
+		Typography = {
+			AppTitle = { Font = fonts.Bold, Size = 16 },
+			Nav = { Font = fonts.Medium, Size = 11 },
+			Section = { Font = fonts.Bold, Size = 14 },
+			Component = { Font = fonts.Medium, Size = 12 },
+			Description = { Font = fonts.Regular, Size = 11 },
+			Button = { Font = fonts.Medium, Size = 12 },
+			Value = { Font = fonts.Medium, Size = 12 },
+			Status = { Font = fonts.Medium, Size = 11 },
+		},
+		-- legacy tables, same numbers as the Typography roles above
+		TextSize = { Small = 11, Body = 12, Title = 14, Brand = 16 },
+		Font = fonts,
+
+		Height = { Header = 44, Footer = 36, Control = 30, Button = 34, Slider = 36, Toggle = 26 },
+		Layout = {
+			WindowSize = Vector2.new(630, 550),
+			MinSize = Vector2.new(560, 480),
+			MaxSize = Vector2.new(900, 760),
+			ColumnSplit = 0.48, -- left column share of the body width
+			Gutter = 8, -- gap between columns and between cards
+			Margin = 10, -- body inset from the window edge
+		},
 		Stroke = 1,
 		Duration = { Fast = 0.12, Normal = 0.2, Slow = 0.28 },
 		EasingStyle = Enum.EasingStyle.Quint,
@@ -1849,10 +1967,11 @@ local create = Helpers.Create
 local Window = {}
 Window.__index = Window
 
-local MARGIN = 8
+local MARGIN = 8 -- minimum gap between the window and the screen edge when it is scaled to fit
 
 function Window.new(options: any): any
 	local theme = Theme.Resolve(options.Theme)
+	local defaultSize: Vector2 = theme.Layout.WindowSize
 	local self = setmetatable({
 		theme = theme,
 		options = options,
@@ -1866,7 +1985,9 @@ function Window.new(options: any): any
 		_tabs = {} :: { any },
 		_userScale = options.Scale or 1,
 		_scale = 1,
-		_size = options.Size or UDim2.fromOffset(760, 590),
+		_placed = false,
+		center = Vector2.new(),
+		_size = options.Size or UDim2.fromOffset(defaultSize.X, defaultSize.Y),
 	}, Window)
 	self.width = self._size.X.Offset
 	self.height = self._size.Y.Offset
@@ -1911,8 +2032,6 @@ function Window.new(options: any): any
 		self:_buildResizeGrip()
 	end
 
-	local view = self.gui.AbsoluteSize
-	self.center = Vector2.new(view.X / 2, math.max(0, (view.Y - self.height) / 2))
 	self:_layout()
 	self.maid:Give(self.gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
 		self:_layout()
@@ -1933,11 +2052,16 @@ function Window.new(options: any): any
 	return self
 end
 
--- Recomputes fit scale and keeps the window on screen.
+-- Recomputes fit scale and keeps the window on screen. The first time the screen
+-- has a real size, the window is centered; after that it stays where the user put it.
 function Window:_layout()
 	local view = self.gui.AbsoluteSize
 	self._scale = Geometry.FitScale(view.X, view.Y, self.width, self.height, MARGIN, self._userScale)
 	self.animation:Set(self.uiScale, { Scale = self._scale })
+	if not self._placed and view.X > 0 and view.Y > 0 then
+		self._placed = true
+		self.center = Vector2.new(view.X / 2, math.max(0, (view.Y - self.height * self._scale) / 2))
+	end
 	self:_moveTo(self.center.X, self.center.Y)
 end
 
@@ -1951,30 +2075,40 @@ function Window:_moveTo(x: number, y: number)
 	self.root.Position = UDim2.fromOffset(x, y)
 end
 
+-- Icon-only buttons are 26x26. With a label the button sizes itself to icon + text.
 function Window:_headerButton(icon: any, order: number, onClick: () -> (), label: string?): any
 	local theme = self.theme
 	local button = create("TextButton", {
 		Text = "",
 		LayoutOrder = order,
-		Size = UDim2.fromOffset(if label then 92 else 30, 30),
+		Size = UDim2.fromOffset(if label then 0 else 26, 26),
+		AutomaticSize = if label then Enum.AutomaticSize.X else Enum.AutomaticSize.None,
 		BackgroundColor3 = theme.SurfaceSecondary,
 		BackgroundTransparency = if label then 0 else 1,
 		Parent = self.actions,
 	}, { Helpers.Corner(theme.Radius.Small), icon })
 	if label then
-		icon.Position = UDim2.new(0, 16, 0.5, 0)
+		Helpers.Stroke(theme.Border).Parent = button
+		local list: any = Helpers.List(6, Enum.FillDirection.Horizontal)
+		list.VerticalAlignment = Enum.VerticalAlignment.Center
+		list.HorizontalAlignment = Enum.HorizontalAlignment.Center
+		list.Parent = button
+		Helpers.Padding(9, 0).Parent = button
+		icon.AnchorPoint = Vector2.new(0, 0)
+		icon.LayoutOrder = 1
 		create("TextLabel", {
 			BackgroundTransparency = 1,
-			Position = UDim2.fromOffset(28, 0),
-			Size = UDim2.new(1, -30, 1, 0),
-			FontFace = theme.Font.Medium,
-			TextSize = theme.TextSize.Small,
+			AutomaticSize = Enum.AutomaticSize.X,
+			Size = UDim2.new(0, 0, 1, 0),
+			LayoutOrder = 2,
+			FontFace = theme.Typography.Nav.Font,
+			TextSize = theme.Typography.Nav.Size,
 			TextColor3 = theme.Text,
-			TextXAlignment = Enum.TextXAlignment.Left,
 			Text = label,
 			Parent = button,
 		})
 	end
+	local pressScale = create("UIScale", { Parent = button })
 	self.maid:Give(button.MouseEnter:Connect(function()
 		self.animation:Play(button, { BackgroundTransparency = 0, BackgroundColor3 = theme.Hover }, theme.Duration.Fast)
 		Icons.Tint(icon, theme.Text)
@@ -1984,7 +2118,17 @@ function Window:_headerButton(icon: any, order: number, onClick: () -> (), label
 			BackgroundTransparency = if label then 0 else 1,
 			BackgroundColor3 = theme.SurfaceSecondary,
 		}, theme.Duration.Fast)
+		self.animation:Play(pressScale, { Scale = 1 }, theme.Duration.Fast)
 		Icons.Tint(icon, theme.SubText)
+	end))
+	self.maid:Give(button.InputBegan:Connect(function(input: InputObject)
+		local kind = input.UserInputType
+		if kind == Enum.UserInputType.MouseButton1 or kind == Enum.UserInputType.Touch then
+			self.animation:Play(pressScale, { Scale = theme.PressScale }, theme.Duration.Fast)
+		end
+	end))
+	self.maid:Give(button.InputEnded:Connect(function()
+		self.animation:Play(pressScale, { Scale = 1 }, theme.Duration.Fast)
 	end))
 	self.maid:Give(button.Activated:Connect(onClick))
 	return button
@@ -1992,60 +2136,86 @@ end
 
 function Window:_buildHeader()
 	local theme, options = self.theme, self.options
+	local typo = theme.Typography
 	local header = create("Frame", {
 		Name = "Header",
-		BackgroundTransparency = 1,
+		BackgroundColor3 = theme.Header,
 		Active = true,
 		Size = UDim2.new(1, 0, 0, theme.Height.Header),
 		Parent = self.root,
-	})
-	local left = create("Frame", {
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(theme.Spacing.Large, 0),
-		Size = UDim2.new(0.55, 0, 1, 0),
+	}, { Helpers.Corner(theme.Radius.Large) })
+	-- squares off the header's bottom corners and draws its divider; hidden while minimized
+	self.headerEdge = create("Frame", {
+		Name = "Edge",
+		BackgroundColor3 = theme.Header,
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.fromScale(0, 1),
+		Size = UDim2.new(1, 0, 0, theme.Radius.Large),
 		Parent = header,
-	}, { Helpers.List(theme.Spacing.Medium, Enum.FillDirection.Horizontal) })
+	}, {
+		create("Frame", {
+			BackgroundColor3 = theme.Border,
+			AnchorPoint = Vector2.new(0, 1),
+			Position = UDim2.fromScale(0, 1),
+			Size = UDim2.new(1, 0, 0, theme.Stroke),
+		}),
+	})
+
+	local left = create("Frame", {
+		Name = "Brand",
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(theme.Spacing.LG, 0),
+		AutomaticSize = Enum.AutomaticSize.X,
+		Size = UDim2.fromOffset(0, theme.Height.Header),
+		Parent = header,
+	}, { Helpers.List(theme.Spacing.SM + 2, Enum.FillDirection.Horizontal) })
 	left:FindFirstChildOfClass("UIListLayout").VerticalAlignment = Enum.VerticalAlignment.Center
 
 	create("Frame", { BackgroundTransparency = 1, Size = UDim2.fromOffset(24, 24), LayoutOrder = 1, Parent = left },
 		{ Icons.Logo(theme.Accent, theme.AccentSecondary) })
-	local function text(value: string, order: number, size: number, color: Color3, font: Font): any
+	local function text(value: string, order: number, role: any, color: Color3): any
 		return create("TextLabel", {
 			BackgroundTransparency = 1,
 			AutomaticSize = Enum.AutomaticSize.X,
 			Size = UDim2.fromOffset(0, 20),
 			LayoutOrder = order,
-			FontFace = font,
-			TextSize = size,
+			FontFace = role.Font,
+			TextSize = role.Size,
 			TextColor3 = color,
 			Text = value,
 			Parent = left,
 		})
 	end
-	text(options.Title or "UNFLOW", 2, theme.TextSize.Brand, theme.Text, theme.Font.Bold)
+	text(options.Title or "UNFLOW", 2, typo.AppTitle, theme.Text)
 	self.indicatorDot = create("Frame", {
-		Size = UDim2.fromOffset(7, 7),
+		Size = UDim2.fromOffset(6, 6),
 		LayoutOrder = 3,
 		BackgroundColor3 = theme.Success,
 		Parent = left,
 	}, { Helpers.Round() })
-	self.indicatorText = text(options.Subtitle or "", 4, theme.TextSize.Small, theme.SubText, theme.Font.Medium)
+	self.indicatorText = text(options.Subtitle or "ONLINE", 4, typo.Status, theme.SubText)
+
+	-- navigation sits in the middle of the header; it stays hidden until there are two visible tabs
 	self.tabBar = create("Frame", {
+		Name = "Tabs",
 		BackgroundTransparency = 1,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
 		AutomaticSize = Enum.AutomaticSize.X,
-		Size = UDim2.fromOffset(0, 26),
-		LayoutOrder = 5,
+		Size = UDim2.fromOffset(0, 24),
 		Visible = false,
-		Parent = left,
-	}, { Helpers.List(theme.Spacing.Tight, Enum.FillDirection.Horizontal) })
+		Parent = header,
+	}, { Helpers.List(2, Enum.FillDirection.Horizontal) })
 
 	self.actions = create("Frame", {
+		Name = "Actions",
 		BackgroundTransparency = 1,
 		AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.new(1, -theme.Spacing.Medium, 0, 0),
-		Size = UDim2.new(0.45, 0, 1, 0),
+		Position = UDim2.new(1, -theme.Spacing.MD - 2, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.X,
+		Size = UDim2.fromOffset(0, theme.Height.Header),
 		Parent = header,
-	}, { Helpers.List(theme.Spacing.Tight, Enum.FillDirection.Horizontal) })
+	}, { Helpers.List(theme.Spacing.XS, Enum.FillDirection.Horizontal) })
 	local layout = self.actions:FindFirstChildOfClass("UIListLayout")
 	layout.HorizontalAlignment = Enum.HorizontalAlignment.Right
 	layout.VerticalAlignment = Enum.VerticalAlignment.Center
@@ -2077,31 +2247,46 @@ end
 
 function Window:_buildBody()
 	local theme = self.theme
-	local top, bottom = theme.Height.Header, theme.Height.Footer
+	local margin = theme.Layout.Margin
+	local top = theme.Height.Header + theme.Spacing.SM + 2
+	local bottom = theme.Height.Footer + theme.Spacing.SM + 2
 	self.body = create("Frame", {
 		Name = "Body",
 		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(theme.Spacing.Small, top),
-		Size = UDim2.new(1, -theme.Spacing.Small * 2, 1, -top - bottom - theme.Spacing.Tight),
+		Position = UDim2.fromOffset(margin, top),
+		Size = UDim2.new(1, -margin * 2, 1, -top - bottom),
 		Parent = self.root,
 	})
 end
 
 function Window:_buildFooter()
 	local theme = self.theme
+	local typo = theme.Typography
 	local footer = create("Frame", {
 		Name = "Footer",
 		AnchorPoint = Vector2.new(0, 1),
 		Position = UDim2.fromScale(0, 1),
 		Size = UDim2.new(1, 0, 0, theme.Height.Footer),
-		BackgroundColor3 = theme.Inset,
+		BackgroundColor3 = theme.Footer,
 		Parent = self.root,
 	}, { Helpers.Corner(theme.Radius.Large) })
 	self.footer = footer
+	-- squares off the footer's top corners and draws its divider
+	create("Frame", {
+		Name = "Edge",
+		BackgroundColor3 = theme.Footer,
+		Size = UDim2.new(1, 0, 0, theme.Radius.Large),
+		Parent = footer,
+	}, {
+		create("Frame", {
+			BackgroundColor3 = theme.Border,
+			Size = UDim2.new(1, 0, 0, theme.Stroke),
+		}),
+	})
 	self.statusRing = create("Frame", {
 		AnchorPoint = Vector2.new(0, 0.5),
-		Position = UDim2.new(0, 16, 0.5, 0),
-		Size = UDim2.fromOffset(20, 20),
+		Position = UDim2.new(0, theme.Spacing.LG, 0.5, 0),
+		Size = UDim2.fromOffset(18, 18),
 		BackgroundTransparency = 1,
 		Parent = footer,
 	}, { Helpers.Round(), Icons.Check(theme.Success) })
@@ -2109,10 +2294,10 @@ function Window:_buildFooter()
 	self.statusStroke.Parent = self.statusRing
 	self.statusText = create("TextLabel", {
 		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(46, 0),
-		Size = UDim2.new(1, -150, 1, 0),
-		FontFace = theme.Font.Medium,
-		TextSize = theme.TextSize.Small,
+		Position = UDim2.fromOffset(theme.Spacing.LG + 18 + theme.Spacing.SM + 2, 0),
+		Size = UDim2.new(1, -120, 1, 0),
+		FontFace = typo.Status.Font,
+		TextSize = typo.Status.Size,
 		TextColor3 = theme.Text,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextTruncate = Enum.TextTruncate.AtEnd,
@@ -2121,20 +2306,20 @@ function Window:_buildFooter()
 	})
 	local exit = create("TextButton", {
 		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, -14, 0.5, 0),
-		Size = UDim2.fromOffset(80, 26),
+		Position = UDim2.new(1, -theme.Spacing.MD, 0.5, 0),
+		Size = UDim2.fromOffset(64, 24),
 		BackgroundTransparency = 1,
-		FontFace = theme.Font.Medium,
-		TextSize = theme.TextSize.Small,
+		FontFace = typo.Status.Font,
+		TextSize = typo.Status.Size,
 		TextColor3 = theme.SubText,
 		Text = self.options.ExitLabel or "Exit",
 		Parent = footer,
 	})
 	self.maid:Give(exit.MouseEnter:Connect(function()
-		exit.TextColor3 = theme.Danger
+		self.animation:Play(exit, { TextColor3 = theme.Danger }, theme.Duration.Fast)
 	end))
 	self.maid:Give(exit.MouseLeave:Connect(function()
-		exit.TextColor3 = theme.SubText
+		self.animation:Play(exit, { TextColor3 = theme.SubText }, theme.Duration.Fast)
 	end))
 	self.maid:Give(exit.Activated:Connect(function()
 		self:Destroy()
@@ -2147,7 +2332,7 @@ function Window:_buildReopen()
 	self.reopen = create("TextButton", {
 		Text = "",
 		Position = UDim2.fromOffset(12, 12),
-		Size = UDim2.fromOffset(40, 40),
+		Size = UDim2.fromOffset(36, 36),
 		BackgroundColor3 = theme.Surface,
 		Visible = false,
 		Parent = self.gui,
@@ -2163,8 +2348,8 @@ end
 
 function Window:_buildResizeGrip()
 	local theme = self.theme
-	local minimum: Vector2 = self.options.MinSize or Vector2.new(680, 500)
-	local maximum: Vector2 = self.options.MaxSize or Vector2.new(1100, 850)
+	local minimum: Vector2 = self.options.MinSize or theme.Layout.MinSize
+	local maximum: Vector2 = self.options.MaxSize or theme.Layout.MaxSize
 	self.grip = create("TextButton", {
 		Name = "Grip",
 		AnchorPoint = Vector2.new(1, 1),
@@ -2173,7 +2358,7 @@ function Window:_buildResizeGrip()
 		BackgroundTransparency = 1,
 		Text = "◢",
 		TextSize = 10,
-		TextColor3 = theme.SubText,
+		TextColor3 = theme.Muted,
 		ZIndex = 20,
 		Parent = self.root,
 	})
@@ -2198,18 +2383,33 @@ function Window:CreateTab(name: string, options: any?): any
 	table.insert(self._tabs, tab)
 	if not tab.Hidden then
 		local theme = self.theme
+		local nav = theme.Typography.Nav
 		local button = create("TextButton", {
+			Name = name,
 			AutomaticSize = Enum.AutomaticSize.X,
-			Size = UDim2.fromOffset(0, 26),
+			Size = UDim2.fromOffset(0, 24),
 			BackgroundColor3 = theme.SurfaceSecondary,
-			FontFace = theme.Font.Medium,
-			TextSize = theme.TextSize.Small,
+			BackgroundTransparency = 1,
+			FontFace = nav.Font,
+			TextSize = nav.Size,
+			TextColor3 = theme.SubText,
 			Text = name,
+			LayoutOrder = #self._tabs,
 			Parent = self.tabBar,
 		}, { Helpers.Corner(theme.Radius.Small), Helpers.Padding(10, 0) })
 		tab.Button = button
 		self.maid:Give(button.Activated:Connect(function()
 			self:SelectTab(tab)
+		end))
+		self.maid:Give(button.MouseEnter:Connect(function()
+			if self.ActiveTab ~= tab then
+				self.animation:Play(button, { TextColor3 = theme.Text }, theme.Duration.Fast)
+			end
+		end))
+		self.maid:Give(button.MouseLeave:Connect(function()
+			if self.ActiveTab ~= tab then
+				self.animation:Play(button, { TextColor3 = theme.SubText }, theme.Duration.Fast)
+			end
 		end))
 		local visible = 0
 		for _, other in self._tabs do
@@ -2235,8 +2435,10 @@ function Window:SelectTab(tab: any)
 		local active = other == tab
 		other.Page.Visible = active
 		if other.Button then
-			other.Button.BackgroundTransparency = if active then 0 else 1
-			other.Button.TextColor3 = if active then self.theme.Text else self.theme.SubText
+			self.animation:Play(other.Button, {
+				BackgroundTransparency = if active then 0 else 1,
+				TextColor3 = if active then self.theme.Text else self.theme.SubText,
+			}, self.theme.Duration.Fast)
 		end
 	end
 end
@@ -2274,6 +2476,7 @@ function Window:SetMinimized(minimized: boolean)
 	self.input:CancelCapture()
 	self.input:EndDrag()
 	local duration = self.theme.Duration.Slow
+	self.headerEdge.Visible = not minimized
 	if not minimized then
 		self.body.Visible = true
 		self.footer.Visible = true
