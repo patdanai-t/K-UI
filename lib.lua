@@ -4748,6 +4748,1650 @@ factories["UNFLOW/Components/CircularControl"] = function(script, require)
 	return CircularControl
 end
 
+---------------------------------------------------------------------------
+-- UNFLOW V4.1 layer. Paste directly ABOVE: local Library = import(node("UNFLOW"))
+---------------------------------------------------------------------------
+do
+local CHUNK = debug.info(1, "s")
+
+local function envTable(): any
+	return if type(getgenv) == "function" then getgenv() else _G
+end
+local function exec(name: string): any
+	local value = envTable()[name]
+	if value == nil then
+		value = (getfenv() :: any)[name]
+	end
+	return if type(value) == "function" then value else nil
+end
+
+-- shared, library-wide configuration (ConfigurationManager)
+factories["UNFLOW/Managers/ConfigurationManager"] = function()
+	return {
+		Theme = {} :: any,
+		Appearance = {} :: any,
+		Typography = {} :: any,
+		Animation = { Enabled = true, Speed = 0.2, ReducedMotion = false, LogoIntro = true, Easing = {} } :: any,
+		Components = {} :: any,
+		Preset = {} :: any,
+	}
+end
+
+factories["UNFLOW/Managers/FontManager"] = function()
+	local FontManager = { FileName = "IBMPlexSansThai-Medium.ttf", LibraryName = "UiLib.lua", Directory = nil :: string?, ResolvedPath = nil :: string? }
+	local attempted, family = false, nil :: string?
+
+	local function normal(path: string): string
+		local p = string.gsub(path, "\\", "/")
+		p = string.gsub(p, "^[@=]", "")
+		p = string.gsub(p, "^%./", "")
+		return p
+	end
+	function FontManager.Join(dir: string, name: string): string
+		return if dir == "" then name else dir .. "/" .. name
+	end
+	function FontManager.DirectoryOf(path: string): string
+		return string.match(normal(path), "^(.*)/[^/]*$") or ""
+	end
+
+	local function exists(path: string): boolean
+		local isfile = exec("isfile")
+		if not isfile then
+			return false
+		end
+		local ok, result = pcall(isfile, path)
+		return ok and result == true
+	end
+
+	local function search(): { string }
+		local listfiles, isfolder = exec("listfiles"), exec("isfolder")
+		local found, seen = {}, 0
+		if not (listfiles and isfolder) then
+			return found
+		end
+		local function walk(folder: string, depth: number)
+			local ok, entries = pcall(listfiles, folder)
+			if not ok or type(entries) ~= "table" then
+				return
+			end
+			for _, entry in entries do
+				seen += 1
+				if seen > 2000 then
+					return
+				end
+				local path = normal(entry)
+				local name = string.match(path, "[^/]+$") or path
+				if string.lower(name) == string.lower(FontManager.LibraryName) then
+					table.insert(found, FontManager.DirectoryOf(path))
+				elseif depth < 3 then
+					local okDir, dir = pcall(isfolder, path)
+					if okDir and dir then
+						walk(path, depth + 1)
+					end
+				end
+			end
+		end
+		walk("", 0)
+		table.sort(found)
+		return found
+	end
+
+	-- order: explicit directory, chunk name, search for UiLib.lua, "UNFLOW"
+	function FontManager.Resolve(): (string?, { string })
+		local tried = {}
+		local function try(dir: any): string?
+			if type(dir) ~= "string" then
+				return nil
+			end
+			local path = FontManager.Join((string.gsub(normal(dir), "/$", "")), FontManager.FileName)
+			table.insert(tried, path)
+			return if exists(path) then path else nil
+		end
+		local hit = try(FontManager.Directory) or try(envTable().UNFLOW_DIR)
+		if not hit and type(CHUNK) == "string" then
+			local source = normal(CHUNK)
+			if string.match(string.lower(source), "%.lua[u]?$") and exists(source) then
+				hit = try(FontManager.DirectoryOf(source))
+			end
+		end
+		if not hit then
+			for _, dir in search() do
+				hit = try(dir)
+				if hit then
+					break
+				end
+			end
+		end
+		return hit or try("UNFLOW"), tried
+	end
+
+	function FontManager.Family(): string?
+		if attempted then
+			return family
+		end
+		attempted = true
+		local getAsset = exec("getcustomasset") or exec("getsynasset")
+		local isfile, readfile, writefile = exec("isfile"), exec("readfile"), exec("writefile")
+		if not (getAsset and isfile and readfile and writefile) then
+			warn("[UNFLOW] font: this executor cannot register local fonts (needs isfile, readfile, writefile, getcustomasset); using fallback")
+			return nil
+		end
+		local path, tried = FontManager.Resolve()
+		if not path then
+			warn("[UNFLOW] font: not found. Tried: " .. table.concat(tried, " | ") .. ". Set getgenv().UNFLOW_DIR to the folder holding " .. FontManager.LibraryName)
+			return nil
+		end
+		FontManager.ResolvedPath = path
+		local ok, result = pcall(function()
+			local bytes = readfile(path)
+			local tag = string.sub(bytes, 1, 4)
+			assert(#bytes >= 12 and (tag == "\0\1\0\0" or tag == "true" or tag == "OTTO"), "file is not a TTF/OTF")
+			local json = game:GetService("HttpService"):JSONEncode({
+				name = "UNFLOWPlexThai",
+				faces = { { name = "Medium", weight = 500, style = "normal", assetId = getAsset(path) } },
+			})
+			writefile(path .. ".family.json", json)
+			return getAsset(path .. ".family.json")
+		end)
+		if not ok or type(result) ~= "string" or result == "" then
+			warn(`[UNFLOW] font: found {path} but registration failed: {tostring(result)}`)
+			return nil
+		end
+		family = result
+		print("[UNFLOW] font: loaded from " .. path)
+		return family
+	end
+
+	function FontManager.Reset()
+		attempted, family, FontManager.ResolvedPath = false, nil, nil
+	end
+	return FontManager
+end
+
+wrap("UNFLOW/Utilities/Typography", function(Typography, script, require)
+	local FontManager = require(script.Parent.Parent.Managers.FontManager)
+	local Config = require(script.Parent.Parent.Managers.ConfigurationManager)
+
+	function Typography.Face(): Font
+		local font = Config.Typography.Font
+		local weight = Config.Typography.Weight
+		local enumWeight = Enum.FontWeight.Medium
+		for _, item in Enum.FontWeight:GetEnumItems() do
+			if item.Value == weight then
+				enumWeight = item
+			end
+		end
+		if typeof(font) == "Font" then
+			return font
+		elseif typeof(font) == "EnumItem" then
+			local base = Font.fromEnum(font)
+			return Font.new(base.Family, if weight then enumWeight else base.Weight, base.Style)
+		end
+		local family = FontManager.Family()
+		if family then
+			-- only a Medium face exists on disk, so Weight does not change it
+			return Font.new(family, Enum.FontWeight.Medium, Enum.FontStyle.Normal)
+		end
+		local fallback = Config.Typography.Fallback or Typography.Config.Fallback
+		return Font.new(fallback.Family, if weight then enumWeight else fallback.Weight, fallback.Style)
+	end
+	return Typography
+end)
+
+factories["UNFLOW/Managers/ThemeManager"] = function(script, require)
+	local Root = script.Parent.Parent
+	local Config = require(Root.Managers.ConfigurationManager)
+
+	local ThemeManager = { Scopes = {} :: any, Presets = {} :: any }
+	ThemeManager.Tokens = {
+		"Background", "Header", "Footer", "Sidebar", "Surface", "SurfaceSecondary", "Inset", "Border", "Divider",
+		"BorderHover", "Hover", "Selected", "Text", "SubText", "Muted", "Accent", "AccentHover",
+		"AccentSecondary", "Success", "Warning", "Danger", "Info", "Knob",
+	}
+	ThemeManager.Aliases = { Error = "Danger", SecondaryBackground = "SurfaceSecondary", PrimaryText = "Text", SecondaryText = "SubText" }
+
+	local function key(c: Color3): number
+		return math.floor(c.R * 255 + 0.5) * 65536 + math.floor(c.G * 255 + 0.5) * 256 + math.floor(c.B * 255 + 0.5)
+	end
+
+	local function copy(source: any): any
+		local out = {}
+		for k, v in source do
+			out[k] = if type(v) == "table" then copy(v) else v
+		end
+		return out
+	end
+
+	-- every token gets a distinct RGB value so an existing instance can be traced back to its token
+	function ThemeManager.Unique(theme: any)
+		local taken = {}
+		for _, token in ThemeManager.Tokens do
+			local c = theme[token]
+			local n = key(c)
+			while taken[n] do
+				n = if n % 256 > 0 then n - 1 else n + 1
+				while taken[n] do
+					n += 1
+				end
+				c = Color3.fromRGB(n // 65536, (n // 256) % 256, n % 256)
+			end
+			taken[n] = true
+			theme[token] = c
+		end
+	end
+
+	function ThemeManager.Complete(theme: any)
+		theme.Sidebar = theme.Sidebar or theme.Header
+		theme.Divider = theme.Divider or theme.Border
+		theme.Selected = theme.Selected or theme.SurfaceSecondary
+		theme.Info = theme.Info or theme.Accent
+		ThemeManager.Unique(theme)
+	end
+
+	function ThemeManager.NewScope(theme: any, root: Instance): any
+		local scope = { theme = theme, base = copy(theme), root = root, alias = {}, current = {} }
+		for _, token in ThemeManager.Tokens do
+			scope.current[key(theme[token])] = token
+		end
+		ThemeManager.Scopes[scope] = true
+		return scope
+	end
+
+	function ThemeManager.Translate(scope: any, color: Color3): Color3
+		local n = key(color)
+		if scope.current[n] then
+			return color
+		end
+		local token = scope.alias[n]
+		return if token then scope.theme[token] else color
+	end
+
+	local function recolor(scope: any, instance: any)
+		local function fix(property: string)
+			local old = instance[property]
+			local new = ThemeManager.Translate(scope, old)
+			if new ~= old then
+				instance[property] = new
+			end
+		end
+		if instance:GetAttribute("UFNoTheme") then
+			return
+		end
+		if instance:IsA("GuiObject") then
+			fix("BackgroundColor3")
+		end
+		if instance:IsA("TextLabel") or instance:IsA("TextButton") or instance:IsA("TextBox") then
+			fix("TextColor3")
+		end
+		if instance:IsA("TextBox") then
+			fix("PlaceholderColor3")
+		elseif instance:IsA("UIStroke") then
+			fix("Color")
+		elseif instance:IsA("ScrollingFrame") then
+			fix("ScrollBarImageColor3")
+		end
+	end
+
+	function ThemeManager.Apply(scope: any)
+		local target = copy(scope.base)
+		for _, layer in { Config.Preset.Theme or {}, Config.Theme } do
+			for name, value in layer do
+				local token = ThemeManager.Aliases[name] or name
+				if typeof(value) == "Color3" then
+					target[token] = value
+				end
+			end
+		end
+		-- unset derived tokens follow their parent
+		local explicit = function(name: string): boolean
+			return Config.Theme[name] ~= nil or (Config.Preset.Theme ~= nil and Config.Preset.Theme[name] ~= nil)
+		end
+		if not explicit("Sidebar") and explicit("Header") then target.Sidebar = target.Header end
+		if not explicit("Divider") and explicit("Border") then target.Divider = target.Border end
+		if not explicit("Selected") and explicit("SurfaceSecondary") then target.Selected = target.SurfaceSecondary end
+
+		local appearance = setmetatable(table.clone(Config.Appearance), { __index = Config.Preset.Appearance })
+		local radius = appearance.Radius
+		target.Radius.Small = appearance.ButtonRadius or radius or target.Radius.Small
+		target.Radius.Medium = appearance.ComponentRadius or radius or target.Radius.Medium
+		target.Radius.Large = appearance.WindowRadius or radius or target.Radius.Large
+		if appearance.Square then
+			target.Radius.Small, target.Radius.Medium, target.Radius.Large = 0, 0, 0
+		end
+		target.Stroke = appearance.BorderThickness or target.Stroke
+		target.Height.Header = appearance.HeaderHeight or target.Height.Header
+
+		local sizes = Config.Typography
+		local map = { AppTitle = sizes.TitleSize, Section = sizes.SectionSize, Component = sizes.ComponentSize or sizes.BodySize, Description = sizes.DescriptionSize, Button = sizes.ButtonSize, Value = sizes.BodySize }
+		for role, size in map do
+			target.Typography[role].Size = size
+		end
+		target.TextSize.Body = sizes.BodySize or target.TextSize.Body
+
+		local animation = Config.Animation
+		local factor = if animation.ReducedMotion or not animation.Enabled then 0 else animation.Speed / 0.2
+		for name, seconds in scope.base.Duration do
+			target.Duration[name] = seconds * factor
+		end
+		target.EasingStyle = animation.EasingStyle or target.EasingStyle
+		target.EasingDirection = animation.EasingDirection or target.EasingDirection
+
+		ThemeManager.Unique(target)
+		local theme = scope.theme
+		for _, token in ThemeManager.Tokens do
+			scope.alias[key(theme[token])] = token
+		end
+		scope.current = {}
+		for name, value in target do
+			if type(value) == "table" and type(theme[name]) == "table" then
+				for inner, innerValue in value do
+					theme[name][inner] = innerValue
+				end
+			else
+				theme[name] = value
+			end
+		end
+		for _, token in ThemeManager.Tokens do
+			scope.current[key(theme[token])] = token
+		end
+		if scope.animation then
+			scope.animation:FlushColors()
+		end
+		recolor(scope, scope.root)
+		for _, instance in scope.root:GetDescendants() do
+			recolor(scope, instance)
+		end
+		if scope.after then
+			scope.after(appearance)
+		end
+	end
+
+	function ThemeManager.RefreshAll()
+		for scope in ThemeManager.Scopes do
+			ThemeManager.Apply(scope)
+		end
+	end
+
+	local function preset(appearance: any): any
+		return { Appearance = appearance }
+	end
+	ThemeManager.Presets.Modern = preset({})
+	ThemeManager.Presets.Minimal = preset({ Shadows = false, BorderTransparency = 0.7, Radius = 4 })
+	ThemeManager.Presets.Compact = preset({ CompactMode = true, Spacing = 5, Padding = 8 })
+	ThemeManager.Presets.Glass = preset({ Transparency = 0.18, BorderTransparency = 0.35, Blur = 12, Radius = 12 })
+	ThemeManager.Presets.Rounded = preset({ Radius = 14 })
+	ThemeManager.Presets.Sharp = preset({ Radius = 0, Square = true })
+	ThemeManager.Presets.Custom = preset({})
+
+	function ThemeManager.Export(theme: any): string
+		local out = {}
+		for _, token in ThemeManager.Tokens do
+			out[token] = theme[token]:ToHex()
+		end
+		return game:GetService("HttpService"):JSONEncode(out)
+	end
+
+	function ThemeManager.Import(json: string): (any, string?)
+		local ok, data = pcall(function()
+			return game:GetService("HttpService"):JSONDecode(json)
+		end)
+		if not ok or type(data) ~= "table" then
+			return nil, "not valid JSON"
+		end
+		local out = {}
+		for _, token in ThemeManager.Tokens do
+			local hex = data[token]
+			if hex ~= nil then
+				if type(hex) ~= "string" or not string.match(hex, "^#?%x%x%x%x%x%x$") then
+					return nil, "bad color for " .. token
+				end
+				out[token] = Color3.fromHex(hex)
+			end
+		end
+		return out, nil
+	end
+
+	return ThemeManager
+end
+
+wrap("UNFLOW/Core/Theme", function(Theme, script, require)
+	local ThemeManager = require(script.Parent.Parent.Managers.ThemeManager)
+	local rawResolve = Theme.Resolve
+	function Theme.Resolve(source: any): any
+		local theme = rawResolve(source)
+		ThemeManager.Complete(theme)
+		return theme
+	end
+	return Theme
+end)
+
+wrap("UNFLOW/Core/Animation", function(Animation, script, require)
+	local Root = script.Parent.Parent
+	local Config = require(Root.Managers.ConfigurationManager)
+	local ThemeManager = require(Root.Managers.ThemeManager)
+	local rawPlay, rawInfo = Animation.Play, Animation._info
+
+	function Animation:_info(seconds: number, ease: string?): any
+		local custom = Config.Animation.Easing[ease or "Default"]
+		if custom then
+			return TweenInfo.new(seconds, custom.Style or self._theme.EasingStyle, custom.Direction or self._theme.EasingDirection)
+		end
+		return rawInfo(self, seconds, ease)
+	end
+
+	function Animation:Play(instance: any, goal: any, duration: number?, ease: string?, onDone: any)
+		if self._scope then
+			local translated = {}
+			for property, value in goal do
+				translated[property] = if typeof(value) == "Color3" then ThemeManager.Translate(self._scope, value) else value
+			end
+			goal = translated
+		end
+		local seconds = duration or self._theme.Duration.Normal
+		local custom = Config.Animation.Easing[ease or "Default"]
+		if Config.Animation.ReducedMotion or not Config.Animation.Enabled then
+			seconds = 0
+		elseif custom and custom.Scale then
+			seconds *= custom.Scale
+		end
+		return rawPlay(self, instance, goal, seconds, ease, onDone)
+	end
+
+	-- finish color tweens before a theme swap; they never carry onDone callbacks
+	function Animation:FlushColors()
+		for instance, active in self._active do
+			for property, record in table.clone(active) do
+				if active[property] == record and typeof(record.goal[property]) == "Color3" then
+					record.tween:Cancel()
+					for name, value in record.goal do
+						active[name] = nil
+						instance[name] = value
+					end
+				end
+			end
+		end
+	end
+	return Animation
+end)
+
+factories["UNFLOW/Managers/NotificationManager"] = function(script, require)
+	local Root = script.Parent.Parent
+	local Helpers = require(Root.Utilities.Helpers)
+	local Maid = require(Root.Utilities.Maid)
+	local Theme = require(Root.Core.Theme)
+	local Animation = require(Root.Core.Animation)
+	local ThemeManager = require(Root.Managers.ThemeManager)
+	local Config = require(Root.Managers.ConfigurationManager)
+	local RunService = game:GetService("RunService")
+	local create = Helpers.Create
+
+	local Manager = {}
+	Manager.Config = {
+		Position = "TopRight", Duration = 4, MaxVisible = 5, Spacing = 10, Margin = 16, Width = 280,
+		AnimationSpeed = 0.25, PauseOnHover = true, ShowProgress = true, KeepWhenHidden = true,
+		Radius = nil :: number?, Transparency = 0, ShadowTransparency = 0.8, TitleSize = 13, TextSize = 11,
+		Types = {
+			Success = { Icon = "✓", Token = "Success" },
+			Error = { Icon = "✕", Token = "Danger" },
+			Warning = { Icon = "!", Token = "Warning" },
+			Info = { Icon = "i", Token = "Info" },
+			Custom = { Icon = "•", Token = "Accent" },
+		} :: any,
+	}
+	local POSITIONS = { TopRight = true, TopLeft = true, BottomRight = true, BottomLeft = true, TopCenter = true, BottomCenter = true }
+
+	local active: { any }, queue: { any } = {}, {}
+	local gui: any, scope: any, animation: any, ticker: any = nil, nil, nil, nil
+
+	local function ensure(parent: any)
+		if gui and gui.Parent then
+			return
+		end
+		gui = create("ScreenGui", {
+			Name = "UNFLOW_Notifications", ResetOnSpawn = false, DisplayOrder = 1000,
+			ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+			Parent = parent or (type(gethui) == "function" and gethui())
+				or game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui"),
+		})
+		local theme = Theme.Resolve(nil)
+		scope = ThemeManager.NewScope(theme, gui)
+		animation = Animation.new(theme)
+		animation._scope = scope
+		scope.animation = animation
+		ThemeManager.Apply(scope)
+	end
+
+	local function speed(): number
+		return Manager.Config.AnimationSpeed
+	end
+
+	local function place(position: string, offset: number, height: number, outside: boolean): UDim2
+		local c = Manager.Config
+		local top = string.sub(position, 1, 3) == "Top"
+		local y = if top then offset else -offset - height
+		local yScale = if top then 0 else 1
+		if string.find(position, "Right") then
+			return if outside then UDim2.new(1, 24, yScale, y) else UDim2.new(1, -c.Margin - c.Width, yScale, y)
+		elseif string.find(position, "Left") then
+			return if outside then UDim2.new(0, -c.Width - 24, yScale, y) else UDim2.new(0, c.Margin, yScale, y)
+		end
+		if outside then
+			y = if top then -height - 24 else 24
+		end
+		return UDim2.new(0.5, -c.Width / 2, yScale, y)
+	end
+
+	local function restack()
+		local offsets = {}
+		for _, item in active do
+			local offset = offsets[item.position] or Manager.Config.Margin
+			local goal = place(item.position, offset, item.height, false)
+			if item.goal ~= goal then
+				item.goal = goal
+				item.offset = offset
+				animation:Play(item.holder, { Position = goal }, speed(), "Notification")
+			end
+			offsets[item.position] = offset + item.height + Manager.Config.Spacing
+		end
+	end
+
+	local function step(dt: number)
+		local timed = false
+		for _, item in table.clone(active) do
+			if item.duration > 0 then
+				timed = true
+				if not (item.hover and Manager.Config.PauseOnHover) then
+					item.remaining -= dt
+				end
+				if item.progress == nil then
+					item.fill.Size = UDim2.fromScale(math.clamp(item.remaining / item.duration, 0, 1), 1)
+				end
+				if item.remaining <= 0 then
+					item:Close()
+				end
+			end
+		end
+		if not timed and ticker then
+			ticker:Disconnect()
+			ticker = nil
+		end
+	end
+
+	local Notification = {}
+	Notification.__index = Notification
+
+	function Notification:_paint()
+		local data, theme = self.data, scope.theme
+		local style = Manager.Config.Types[data.Type] or Manager.Config.Types.Info
+		local accent = data.AccentColor or style.AccentColor or theme[style.Token or "Accent"]
+		self.title.Text = tostring(data.Title or "UNFLOW")
+		self.text.Text = tostring(data.Description or "")
+		self.text.Visible = self.text.Text ~= ""
+		local icon = tostring(data.Icon or style.Icon or "i")
+		local image = string.match(icon, "^rbx") ~= nil
+		self.icon.Text = if image then "" else icon
+		self.image.Image = if image then icon else ""
+		self.icon.TextColor3 = accent
+		self.stroke.Color = data.BorderColor or style.BorderColor or theme.Border
+		self.fill.BackgroundColor3 = data.ProgressColor or style.ProgressColor or accent
+		self.bar.Visible = self.progress ~= nil or (Manager.Config.ShowProgress and self.duration > 0)
+	end
+
+	function Notification:_measure()
+		local scale = self.scale.Scale
+		if scale <= 0 then
+			return
+		end
+		local height = math.max(46, math.ceil(self.layout.AbsoluteContentSize.Y / scale) + 22)
+		if height ~= self.height then
+			self.height = height
+			self.holder.Size = UDim2.fromOffset(Manager.Config.Width, height)
+			if table.find(active, self) then
+				restack()
+			end
+		end
+	end
+
+	function Notification:_show()
+		local c, theme = Manager.Config, scope.theme
+		local radius = c.Radius or theme.Radius.Medium
+		self.maid = Maid.new()
+		self.height = 56
+		self.holder = self.maid:Give(create("Frame", {
+			Name = "Notification", BackgroundTransparency = 1, Size = UDim2.fromOffset(c.Width, self.height), Parent = gui,
+		}))
+		self.shadow = create("Frame", {
+			BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 1,
+			Position = UDim2.fromOffset(-3, 0), Size = UDim2.new(1, 6, 1, 6), Parent = self.holder,
+		}, { Helpers.Corner(radius + 3) })
+		self.stroke = Helpers.Stroke(theme.Border)
+		self.card = create("CanvasGroup", {
+			BackgroundColor3 = theme.Surface, BackgroundTransparency = c.Transparency, GroupTransparency = 1,
+			Active = true, ZIndex = 2, Size = UDim2.fromScale(1, 1), Parent = self.holder,
+		}, { Helpers.Corner(radius), self.stroke })
+		self.scale = create("UIScale", { Scale = 0.96, Parent = self.card })
+		self.icon = create("TextLabel", {
+			BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 11), Size = UDim2.fromOffset(18, 18),
+			TextSize = 14, FontFace = theme.Font.Bold, Parent = self.card,
+		})
+		self.image = create("ImageLabel", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = self.icon })
+		local content = create("Frame", {
+			BackgroundTransparency = 1, Position = UDim2.fromOffset(36, 10), Size = UDim2.new(1, -64, 1, -20), Parent = self.card,
+		})
+		self.layout = Helpers.List(4)
+		self.layout.Parent = content
+		local function line(order: number, size: number, color: Color3): any
+			return create("TextLabel", {
+				BackgroundTransparency = 1, LayoutOrder = order, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.fromScale(1, 0),
+				TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextSize = size, TextColor3 = color,
+				FontFace = theme.Font.Medium, Text = "", Parent = content,
+			})
+		end
+		self.title = line(1, c.TitleSize, theme.Text)
+		self.text = line(2, c.TextSize, theme.SubText)
+		local close = create("TextButton", {
+			AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -6, 0, 8), Size = UDim2.fromOffset(20, 20),
+			BackgroundTransparency = 1, Text = "✕", TextSize = 11, TextColor3 = theme.SubText, Parent = self.card,
+		})
+		self.bar = create("Frame", {
+			AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 2),
+			BackgroundColor3 = theme.SurfaceSecondary, Parent = self.card,
+		})
+		self.fill = create("Frame", { Size = UDim2.fromScale(self.progress or 1, 1), Parent = self.bar })
+
+		self.maid:Give(close.Activated:Connect(function()
+			self:Close()
+		end))
+		self.maid:Give(self.card.MouseEnter:Connect(function()
+			self.hover = true
+		end))
+		self.maid:Give(self.card.MouseLeave:Connect(function()
+			self.hover = false
+		end))
+		self.maid:Give(self.layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+			self:_measure()
+		end))
+		self:_paint()
+		self:_measure()
+
+		local offset = c.Margin
+		for _, other in active do
+			if other.position == self.position then
+				offset += other.height + c.Spacing
+			end
+		end
+		self.holder.Position = place(self.position, offset, self.height, true)
+		table.insert(active, self)
+		restack()
+		animation:Play(self.card, { GroupTransparency = 0 }, speed(), "Notification")
+		animation:Play(self.scale, { Scale = 1 }, speed(), "Notification")
+		animation:Play(self.shadow, { BackgroundTransparency = c.ShadowTransparency }, speed(), "Notification")
+		if self.duration > 0 and not ticker then
+			ticker = RunService.Heartbeat:Connect(step)
+		end
+	end
+
+	local function pump()
+		local index = 1
+		while queue[index] do
+			local item = queue[index]
+			local count, used = 0, Manager.Config.Margin
+			for _, other in active do
+				if other.position == item.position then
+					count += 1
+					used += other.height + Manager.Config.Spacing
+				end
+			end
+			local view = gui.AbsoluteSize.Y
+			if count < Manager.Config.MaxVisible and (count == 0 or view <= 0 or used + 90 <= view) then
+				table.remove(queue, index)
+				item:_show()
+			else
+				index += 1
+			end
+		end
+	end
+
+	function Notification:Close()
+		if self.closed then
+			return
+		end
+		self.closed = true
+		local pending = table.find(queue, self)
+		if pending then
+			table.remove(queue, pending)
+			return
+		end
+		local index = table.find(active, self)
+		if not index then
+			return
+		end
+		table.remove(active, index)
+		animation:Play(self.card, { GroupTransparency = 1 }, speed(), "Notification")
+		animation:Play(self.scale, { Scale = 0.96 }, speed(), "Notification")
+		animation:Play(self.shadow, { BackgroundTransparency = 1 }, speed(), "Notification")
+		animation:Play(self.holder, { Position = place(self.position, self.offset or 0, self.height, true) }, speed(), "Notification", function()
+			self.maid:Destroy()
+		end)
+		restack()
+		pump()
+	end
+
+	function Notification:Update(data: any)
+		if self.closed then
+			return
+		end
+		for k, v in data do
+			self.data[k] = v
+		end
+		if data.Duration ~= nil or data.Persistent ~= nil then
+			self.duration = if self.data.Persistent then 0 else math.max(0, self.data.Duration or Manager.Config.Duration)
+			self.remaining = self.duration
+		end
+		if data.Position and POSITIONS[data.Position] then
+			self.position = data.Position
+		end
+		if self.holder then
+			self:_paint()
+			self:_measure()
+			restack()
+			if self.duration > 0 and not ticker then
+				ticker = RunService.Heartbeat:Connect(step)
+			end
+		end
+	end
+
+	-- 0..1; takes over the bar from the countdown
+	function Notification:SetProgress(value: number)
+		if self.closed or value ~= value then
+			return
+		end
+		self.progress = math.clamp(value, 0, 1)
+		if self.fill then
+			self.bar.Visible = true
+			self.fill.Size = UDim2.fromScale(self.progress, 1)
+		end
+	end
+
+	function Manager.Notify(data: any, parent: any?): any
+		ensure(parent)
+		data = table.clone(data or {})
+		data.Type = data.Type or "Info"
+		local duration = if data.Persistent then 0 else math.max(0, data.Duration or Manager.Config.Duration)
+		local item = setmetatable({
+			data = data, duration = duration, remaining = duration, closed = false, hover = false,
+			position = if POSITIONS[data.Position] then data.Position else Manager.Config.Position,
+		}, Notification)
+		table.insert(queue, item)
+		pump()
+		return item
+	end
+
+	function Manager.Configure(config: any)
+		for k, v in config do
+			if k == "Position" and not POSITIONS[v] then
+				warn("[UNFLOW] notification: unknown Position " .. tostring(v))
+			elseif k == "Types" then
+				for name, style in v do
+					local merged = table.clone(Manager.Config.Types[name] or Manager.Config.Types.Custom)
+					for inner, value in style do
+						merged[inner] = value
+					end
+					Manager.Config.Types[name] = merged
+				end
+			else
+				Manager.Config[k] = v
+			end
+		end
+		-- applies to notifications created afterwards
+		if gui then
+			pump()
+			restack()
+		end
+	end
+
+	function Manager.SetHidden(hidden: boolean)
+		if gui then
+			gui.Enabled = Manager.Config.KeepWhenHidden or not hidden
+		end
+	end
+
+	function Manager.Destroy()
+		if ticker then
+			ticker:Disconnect()
+			ticker = nil
+		end
+		for _, item in active do
+			item.closed = true
+			item.maid:Destroy()
+		end
+		table.clear(active)
+		table.clear(queue)
+		if gui then
+			animation:CancelAll()
+			ThemeManager.Scopes[scope] = nil
+			gui:Destroy()
+			gui, scope, animation = nil, nil, nil
+		end
+	end
+
+	return Manager
+end
+
+factories["UNFLOW/Components/Checkbox"] = function(script, require)
+	local Root = script.Parent.Parent
+	local Control = require(Root.Core.Control)
+	local Helpers = require(Root.Utilities.Helpers)
+	local create = Helpers.Create
+	local Checkbox = Control.Extend()
+
+	function Checkbox.new(ctx: any, parent: Instance, options: any): any
+		local theme = ctx.Theme
+		local self = Control.new(Checkbox, ctx, parent, options, theme.Height.Toggle)
+		self.Value = options.Default == true
+		self.Default = self.Value
+		self:Label({ Text = options.Title or "", Size = UDim2.new(1, -28, 1, 0) })
+		self.box = create("TextButton", {
+			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.fromScale(1, 0.5), Size = UDim2.fromOffset(18, 18),
+			FontFace = theme.Font.Bold, TextSize = 13, Parent = self.Instance,
+		}, { Helpers.Corner(4), Helpers.Stroke(theme.Border) })
+		self:_render()
+		self:Track(self.box)
+		self.maid:Give(self.box.Activated:Connect(function()
+			if not self.Disabled then
+				self:Set(not self.Value)
+			end
+		end))
+		return self:Ready()
+	end
+	function Checkbox:_render()
+		self.box.Text = if self.Value then "✓" else ""
+		self.box.TextColor3 = self.theme.Knob
+		self.box.BackgroundColor3 = if self.Value then self.theme.Accent else self.theme.SurfaceSecondary
+	end
+	function Checkbox:Get(): boolean
+		return self.Value
+	end
+	function Checkbox:Set(value: boolean, silent: boolean?)
+		if (value == true) == self.Value then
+			return
+		end
+		self.Value = value == true
+		self:_render()
+		self:Emit(self.Value, silent)
+	end
+	return Checkbox
+end
+
+factories["UNFLOW/Components/Input"] = function(script, require)
+	local Root = script.Parent.Parent
+	local Control = require(Root.Core.Control)
+	local Helpers = require(Root.Utilities.Helpers)
+	local create = Helpers.Create
+	local Input = Control.Extend()
+
+	function Input.new(ctx: any, parent: Instance, options: any): any
+		local theme = ctx.Theme
+		local self = Control.new(Input, ctx, parent, options, theme.Height.Control)
+		self.Value = tostring(options.Default or "")
+		self.Default = self.Value
+		self:Label({ Text = options.Title or "", TextColor3 = theme.SubText, Size = UDim2.new(0.45, 0, 1, 0) })
+		self.box = create("TextBox", {
+			AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.fromScale(0.55, 1),
+			BackgroundColor3 = theme.Inset, TextColor3 = theme.Text, PlaceholderColor3 = theme.Muted,
+			PlaceholderText = options.Placeholder or "", Text = self.Value, ClearTextOnFocus = false,
+			FontFace = theme.Font.Medium, TextSize = theme.TextSize.Body, ClipsDescendants = true, Parent = self.Instance,
+		}, { Helpers.Corner(theme.Radius.Small), Helpers.Stroke(theme.Border), Helpers.Padding(8, 0) })
+		self.maid:Give(self.box.FocusLost:Connect(function()
+			if self.Disabled then
+				self.box.Text = self.Value
+			else
+				self:Set(self.box.Text)
+			end
+		end))
+		return self:Ready()
+	end
+	function Input:SetDisabled(disabled: boolean)
+		self.box.TextEditable = not disabled
+		if disabled then
+			self.box:ReleaseFocus()
+		end
+		Control.SetDisabled(self, disabled)
+	end
+	function Input:Get(): string
+		return self.Value
+	end
+	function Input:Set(value: string, silent: boolean?)
+		value = tostring(value)
+		local limit = self.options.MaxLength
+		if limit then
+			value = string.sub(value, 1, (utf8.offset(value, limit + 1) or #value + 1) - 1)
+		end
+		self.box.Text = value
+		if value == self.Value then
+			return
+		end
+		self.Value = value
+		self:Emit(value, silent)
+	end
+	return Input
+end
+
+factories["UNFLOW/Components/ColorPicker"] = function(script, require)
+	local Root = script.Parent.Parent
+	local Control = require(Root.Core.Control)
+	local Helpers = require(Root.Utilities.Helpers)
+	local PopupManager = require(Root.Managers.PopupManager)
+	local create = Helpers.Create
+	local ColorPicker = Control.Extend()
+
+	function ColorPicker.new(ctx: any, parent: Instance, options: any): any
+		local theme = ctx.Theme
+		local self = Control.new(ColorPicker, ctx, parent, options, theme.Height.Control)
+		self.Value = options.Default or Color3.new(1, 1, 1)
+		self.Default = self.Value
+		self.hsv = { self.Value:ToHSV() }
+		self:Label({ Text = options.Title or "", TextColor3 = theme.SubText, Size = UDim2.new(1, -52, 1, 0) })
+		self.swatch = create("TextButton", {
+			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.fromScale(1, 0.5), Size = UDim2.fromOffset(44, 18),
+			BackgroundColor3 = self.Value, Text = "", Parent = self.Instance,
+		}, { Helpers.Corner(theme.Radius.Small), Helpers.Stroke(theme.Border) })
+		self.swatch:SetAttribute("UFNoTheme", true)
+		self:Track(self.swatch)
+		self.maid:Give(self.swatch.Activated:Connect(function()
+			if not self.Disabled then
+				self:_open()
+			end
+		end))
+		self.maid:Give(function()
+			if self.popup then
+				PopupManager.Destroy(self.popup)
+			end
+		end)
+		return self:Ready()
+	end
+
+	function ColorPicker:_build()
+		local popup = PopupManager.Create(self.ctx, "ColorPicker")
+		self.popup, self.bars = popup, {}
+		for index = 1, 3 do
+			local bar = create("TextButton", {
+				Text = "", Position = UDim2.fromOffset(12, 12 + (index - 1) * 26), Size = UDim2.new(1, -24, 0, 16),
+				BackgroundColor3 = Color3.new(1, 1, 1), Parent = popup.panel,
+			}, { Helpers.Corner(4) })
+			bar:SetAttribute("UFNoTheme", true)
+			local gradient = create("UIGradient", { Parent = bar })
+			local knob = create("Frame", {
+				AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.new(0, 4, 1, 4),
+				BackgroundColor3 = Color3.new(1, 1, 1), Parent = bar,
+			}, { Helpers.Stroke(Color3.new(0, 0, 0)) })
+			knob:SetAttribute("UFNoTheme", true)
+			self.bars[index] = { gradient = gradient, knob = knob }
+			bar.InputBegan:Connect(function(input: InputObject)
+				if self.Disabled then
+					return
+				end
+				self.ctx.Input:BeginDrag(input, function(position: Vector3)
+					local width = bar.AbsoluteSize.X
+					if width > 0 then
+						self.hsv[index] = math.clamp((position.X - bar.AbsolutePosition.X) / width, 0, 1)
+						self:_commit(Color3.fromHSV(self.hsv[1], self.hsv[2], self.hsv[3]))
+					end
+				end)
+			end)
+		end
+	end
+
+	function ColorPicker:_render()
+		self.swatch.BackgroundColor3 = self.Value
+		if not self.bars then
+			return
+		end
+		local h, s, v = self.hsv[1], self.hsv[2], self.hsv[3]
+		local hues = {}
+		for i = 0, 6 do
+			table.insert(hues, ColorSequenceKeypoint.new(i / 6, Color3.fromHSV(i / 6, 1, 1)))
+		end
+		self.bars[1].gradient.Color = ColorSequence.new(hues)
+		self.bars[2].gradient.Color = ColorSequence.new(Color3.fromHSV(h, 0, v), Color3.fromHSV(h, 1, v))
+		self.bars[3].gradient.Color = ColorSequence.new(Color3.new(0, 0, 0), Color3.fromHSV(h, s, 1))
+		for index, bar in self.bars do
+			bar.knob.Position = UDim2.fromScale(self.hsv[index], 0.5)
+		end
+	end
+
+	function ColorPicker:_open()
+		if not self.popup then
+			self:_build()
+		end
+		self:_render()
+		PopupManager.Show(self.ctx, self.popup, self.swatch, 200, 92)
+	end
+
+	function ColorPicker:_commit(value: Color3, silent: boolean?)
+		local changed = value ~= self.Value
+		self.Value = value
+		self:_render()
+		if changed then
+			self:Emit(value, silent)
+		end
+	end
+	function ColorPicker:Get(): Color3
+		return self.Value
+	end
+	function ColorPicker:Set(value: Color3, silent: boolean?)
+		if typeof(value) ~= "Color3" then
+			return
+		end
+		self.hsv = { value:ToHSV() }
+		self:_commit(value, silent)
+	end
+	return ColorPicker
+end
+
+-- per-instance styling of existing controls
+factories["UNFLOW/Managers/Styler"] = function(script, require)
+	local Config = require(script.Parent.ConfigurationManager)
+	local Styler = {}
+	local SCALABLE = { Toggle = true, Button = true, Keybind = true, Dropdown = true, SegmentedControl = true, Slider = true, Input = true, Checkbox = true, ColorPicker = true }
+	local POPUPS = { Dropdown = true, ColorPicker = true, KeybindSettings = true }
+
+	local function appearance(): any
+		return setmetatable(table.clone(Config.Appearance), { __index = Config.Preset.Appearance })
+	end
+
+	local function remember(instance: any, name: string, value: any): any
+		local saved = instance:GetAttribute(name)
+		if saved == nil then
+			instance:SetAttribute(name, value)
+			return value
+		end
+		return saved
+	end
+
+	local function context(instance: any, stop: Instance): (string?, boolean)
+		local node = instance
+		while node and node ~= stop do
+			local kind = node:GetAttribute("UFKind")
+			if kind then
+				return kind, false
+			end
+			if node:IsA("Frame") and POPUPS[node.Name] then
+				return "Dropdown", true
+			end
+			node = node.Parent
+		end
+		return nil, false
+	end
+
+	function Styler.Tree(root: Instance, theme: any)
+		local a = appearance()
+		local list = root:GetDescendants()
+		table.insert(list, root)
+		for _, item in list do
+			if item:IsA("UICorner") then
+				local kind, popup = context(item, root.Parent :: any)
+				local style = kind and Config.Components[kind] or {}
+				local parent: any = item.Parent
+				local square = style.Square or a.Square
+				local round = remember(item, "UFRound", item.CornerRadius.Scale > 0)
+				if round then
+					item.CornerRadius = if square then UDim.new(0, 0) else UDim.new(1, 0)
+				elseif parent and parent.Name ~= "Shadow" then
+					local original = remember(item, "UFRadius", item.CornerRadius.Offset)
+					local r = style.Radius
+					if not r and (popup or kind == "Dropdown") then
+						r = a.DropdownRadius or a.Radius
+					elseif not r and (parent.Name == "Window" or parent.Name == "Header" or parent.Name == "Footer") then
+						r = a.WindowRadius or a.Radius
+					elseif not r and parent:IsA("TextButton") then
+						r = a.ButtonRadius or a.Radius
+					elseif not r then
+						r = a.ComponentRadius or a.Radius
+					end
+					item.CornerRadius = UDim.new(0, if square then 0 else r or original)
+				end
+			elseif item:IsA("UIStroke") and not (item.Parent and item.Parent.Parent and item.Parent.Parent.Name == "Icon") then
+				local kind = context(item, root.Parent :: any)
+				local style = kind and Config.Components[kind] or {}
+				local thick = remember(item, "UFThick", item.Thickness)
+				local trans = remember(item, "UFTrans", item.Transparency)
+				item.Thickness = style.BorderThickness or a.BorderThickness or thick
+				item.Transparency = style.BorderTransparency or a.BorderTransparency or trans
+			end
+		end
+	end
+
+	function Styler.Control(control: any)
+		local kind = control.Instance:GetAttribute("UFKind")
+		local a, style = appearance(), Config.Components[kind] or {}
+		local theme = control.theme
+		if SCALABLE[kind] then
+			local original = remember(control.Instance, "UFHeight", control.Instance.Size.Y.Offset)
+			local delta = (if a.ComponentHeight then a.ComponentHeight - 32 else 0) + (if a.CompactMode then -4 else 0)
+			local height = math.max(18, style.Height or original + delta)
+			local size = control.Instance.Size
+			control.Instance.Size = UDim2.new(size.X.Scale, size.X.Offset, size.Y.Scale, height)
+			if kind == "Dropdown" then
+				control.head.Size = UDim2.new(0.55, 0, 0, height)
+				local title = control.Instance:FindFirstChildOfClass("TextLabel")
+				if title then
+					title.Size = UDim2.new(0.45, 0, 0, height)
+				end
+			end
+		end
+		local first = true
+		for _, label in control.Instance:GetDescendants() do
+			if label:IsA("TextLabel") and label.Name ~= "Chevron" then
+				local role = if kind == "Button" then (if label == control.title then "Button" else "Description")
+					elseif first or label == control.valueLabel then "Component" else "Description"
+				first = false
+				local size = style.TextSize or theme.Typography[role].Size
+				local Typography = Config.Typography
+				if style.TextSize or Typography.BodySize or Typography.ComponentSize or Typography.DescriptionSize or Typography.ButtonSize then
+					label.TextSize = size
+				end
+			end
+		end
+		if kind == "Divider" then
+			local line = control.Instance:FindFirstChildOfClass("Frame")
+			line.BackgroundColor3 = theme.Divider
+			line.Size = UDim2.new(1, 0, 0, theme.Stroke)
+		elseif kind == "SegmentedControl" then
+			control.indicator.BackgroundColor3 = theme.Selected
+		elseif kind == "Checkbox" then
+			control:_render()
+		end
+		if style.BackgroundTransparency then
+			for _, child in control.Instance:GetDescendants() do
+				if child:IsA("TextButton") and child.Name ~= "Veil" and child.BackgroundTransparency < 1 then
+					child.BackgroundTransparency = style.BackgroundTransparency
+				end
+			end
+		end
+		Styler.Tree(control.Instance, theme)
+	end
+	return Styler
+end
+
+wrap("UNFLOW/Core/Container", function(Container, script, require)
+	local Root = script.Parent.Parent
+	local Styler = require(Root.Managers.Styler)
+	for _, name in { "Checkbox", "Input", "ColorPicker" } do
+		local component = require(Root.Components[name])
+		Container["Create" .. name] = function(self: any, options: any?): any
+			local control = component.new(self.ctx, self.Body, options or {})
+			self:_place(control.Instance)
+			table.insert(self._items, control)
+			return control
+		end
+	end
+	for _, name in { "Toggle", "Slider", "Button", "Keybind", "Dropdown", "Label", "Divider", "Paragraph", "SegmentedControl", "CircularControl", "Checkbox", "Input", "ColorPicker" } do
+		local make = Container["Create" .. name]
+		Container["Create" .. name] = function(self: any, options: any?): any
+			local control = make(self, options)
+			control.Instance:SetAttribute("UFKind", name)
+			table.insert(self.ctx.Controls, control)
+			control.maid:Give(function()
+				local index = table.find(self.ctx.Controls, control)
+				if index then
+					table.remove(self.ctx.Controls, index)
+				end
+			end)
+			Styler.Control(control)
+			return control
+		end
+	end
+	return Container
+end)
+
+wrap("UNFLOW/Components/Dropdown", function(Dropdown)
+	local rawNew = Dropdown.new
+	function Dropdown.new(ctx: any, parent: Instance, options: any): any
+		local self = rawNew(ctx, parent, options)
+		-- drop the cloned theme from the V3 patch so later theme changes reach it
+		self.ctx, self.theme = ctx, ctx.Theme
+		return self
+	end
+	return Dropdown
+end)
+
+wrap("UNFLOW/Managers/PopupManager", function(PopupManager, script, require)
+	local Styler = require(script.Parent.Styler)
+	local rawShow = PopupManager.Show
+	function PopupManager.Show(ctx: any, popup: any, anchor: any, width: number, height: number, onClose: any): boolean
+		local shown = rawShow(ctx, popup, anchor, width, height, onClose)
+		if shown then
+			Styler.Tree(popup.holder, ctx.Theme)
+		end
+		return shown
+	end
+	return PopupManager
+end)
+
+wrap("UNFLOW/Core/Window", function(Window, script, require)
+	local Root = script.Parent.Parent
+	local Helpers = require(Root.Utilities.Helpers)
+	local Config = require(Root.Managers.ConfigurationManager)
+	local ThemeManager = require(Root.Managers.ThemeManager)
+	local Styler = require(Root.Managers.Styler)
+	local Notifications = require(Root.Managers.NotificationManager)
+	local PopupManager = require(Root.Managers.PopupManager)
+	local Lighting = game:GetService("Lighting")
+	local create = Helpers.Create
+
+	-- replaces the old footer status area (the bottom-left notification)
+	function Window:_buildFooter()
+		local theme = self.theme
+		local footer = create("Frame", {
+			Name = "Footer", AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1),
+			Size = UDim2.new(1, 0, 0, theme.Height.Footer), BackgroundColor3 = theme.Footer, Parent = self.root,
+		}, { Helpers.Corner(theme.Radius.Large) })
+		self.footer = footer
+		create("Frame", { Name = "Edge", BackgroundColor3 = theme.Footer, Size = UDim2.new(1, 0, 0, theme.Radius.Large), Parent = footer },
+			{ create("Frame", { BackgroundColor3 = theme.Border, Size = UDim2.new(1, 0, 0, theme.Stroke) }) })
+		local exit = create("TextButton", {
+			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -theme.Spacing.MD, 0.5, 0), Size = UDim2.fromOffset(64, 24),
+			BackgroundTransparency = 1, FontFace = theme.Typography.Status.Font, TextSize = theme.Typography.Status.Size,
+			TextColor3 = theme.SubText, Text = self.options.ExitLabel or "Exit", Parent = footer,
+		})
+		self.maid:Give(exit.MouseEnter:Connect(function()
+			self.animation:Play(exit, { TextColor3 = theme.Danger }, theme.Duration.Fast)
+		end))
+		self.maid:Give(exit.MouseLeave:Connect(function()
+			self.animation:Play(exit, { TextColor3 = theme.SubText }, theme.Duration.Fast)
+		end))
+		self.maid:Give(exit.Activated:Connect(function()
+			self:Destroy()
+		end))
+	end
+
+	function Window:Notify(data: any): any
+		return Notifications.Notify(data)
+	end
+
+	-- kept for compatibility: every old status call becomes a notification
+	function Window:SetStatus(message: string, kind: string?)
+		if not self.Destroyed then
+			Notifications.Notify({
+				Title = self.options.Title or "UNFLOW", Description = message,
+				Type = if kind == "Warning" or kind == "Error" then kind else "Success",
+			})
+		end
+	end
+
+	local function sidebar(self: any, width: number)
+		local theme = self.theme
+		local header, footer = theme.Height.Header, theme.Height.Footer
+		local list = self.tabBar:FindFirstChildOfClass("UIListLayout")
+		if width > 0 then
+			if not self.sidebar then
+				self.sidebar = create("Frame", { Name = "Sidebar", BackgroundColor3 = theme.Sidebar, Parent = self.root })
+			end
+			self.sidebar.Position = UDim2.fromOffset(0, header)
+			self.sidebar.Size = UDim2.new(0, width, 1, -header - footer)
+			self.sidebar.Visible = not self.Minimized
+			self.tabBar.Parent = self.sidebar
+			self.tabBar.AnchorPoint = Vector2.zero
+			self.tabBar.Position = UDim2.fromOffset(8, 8)
+			self.tabBar.AutomaticSize = Enum.AutomaticSize.Y
+			self.tabBar.Size = UDim2.new(1, -16, 0, 0)
+			list.FillDirection = Enum.FillDirection.Vertical
+		elseif self.sidebar then
+			self.tabBar.Parent = self.root:FindFirstChild("Header")
+			self.tabBar.AnchorPoint = Vector2.new(0.5, 0.5)
+			self.tabBar.Position = UDim2.fromScale(0.5, 0.5)
+			self.tabBar.AutomaticSize = Enum.AutomaticSize.X
+			self.tabBar.Size = UDim2.fromOffset(0, 24)
+			list.FillDirection = Enum.FillDirection.Horizontal
+			self.sidebar:Destroy()
+			self.sidebar = nil
+		end
+	end
+
+	local function effects(self: any, a: any)
+		local theme = self.theme
+		local shadows = a.Shadows == true or (a.Shadows ~= false and a.ShadowTransparency ~= nil)
+		if shadows and not self.shadow then
+			self.shadow = create("Frame", { Name = "Shadow", BackgroundColor3 = Color3.new(0, 0, 0), ZIndex = 0, Parent = self.gui }, { Helpers.Corner(theme.Radius.Large) })
+			self.shadowScale = create("UIScale", { Parent = self.shadow })
+			local function sync()
+				local root = self.root
+				self.shadow.AnchorPoint = root.AnchorPoint
+				self.shadow.Position = root.Position + UDim2.fromOffset(0, 6)
+				self.shadow.Size = root.Size
+				self.shadow.Visible = root.Visible and root.GroupTransparency < 0.5
+				self.shadowScale.Scale = self.uiScale.Scale * 1.015
+			end
+			self.shadowLinks = {}
+			for _, property in { "Position", "Size", "Visible", "GroupTransparency" } do
+				table.insert(self.shadowLinks, self.root:GetPropertyChangedSignal(property):Connect(sync))
+			end
+			table.insert(self.shadowLinks, self.uiScale:GetPropertyChangedSignal("Scale"):Connect(sync))
+			self.root.ZIndex = 1
+			sync()
+		elseif not shadows and self.shadow then
+			for _, link in self.shadowLinks do
+				link:Disconnect()
+			end
+			self.shadow:Destroy()
+			self.shadow = nil
+		end
+		if self.shadow then
+			self.shadow.BackgroundTransparency = a.ShadowTransparency or 0.7
+		end
+		local blur = a.Blur or 0
+		if blur > 0 then
+			self.blur = self.blur or create("BlurEffect", { Name = "UNFLOW_Blur", Parent = Lighting })
+			self.blur.Size = blur
+			self.blur.Enabled = self.Visible
+		elseif self.blur then
+			self.blur:Destroy()
+			self.blur = nil
+		end
+	end
+
+	local function styleSection(theme: any, section: any, a: any)
+		local card = section.Instance
+		card.BackgroundTransparency = a.Transparency or 0
+		local gap = a.Spacing or (if a.CompactMode then 5 else theme.Spacing.SM)
+		card:FindFirstChildOfClass("UIListLayout").Padding = UDim.new(0, gap)
+		section.Body:FindFirstChildOfClass("UIListLayout").Padding = UDim.new(0, gap)
+		local pad = card:FindFirstChildOfClass("UIPadding")
+		local x = a.Padding or (if a.CompactMode then 8 else theme.Spacing.LG)
+		local y = a.Padding or (if a.CompactMode then 8 else theme.Spacing.MD + 2)
+		pad.PaddingLeft, pad.PaddingRight = UDim.new(0, x), UDim.new(0, x)
+		pad.PaddingTop, pad.PaddingBottom = UDim.new(0, y), UDim.new(0, y)
+		local head = card:FindFirstChildOfClass("TextButton")
+		if head then
+			for _, label in head:GetChildren() do
+				if label:IsA("TextLabel") then
+					local title = label.Position.Y.Offset == 0
+					label.TextSize = theme.Typography[if title then "Section" else "Description"].Size
+				end
+			end
+		end
+	end
+
+	local function relayout(self: any, a: any)
+		local theme, base = self.theme, self._baseLayout
+		local oldWidth, oldHeight = self.width, self.height
+		PopupManager.Close(true)
+		self.width = a.WindowWidth or base.width
+		self.height = a.WindowHeight or base.height
+		local header, footer = theme.Height.Header, theme.Height.Footer
+		local side = a.SidebarWidth or 0
+		local margin = a.WindowPadding or theme.Layout.Margin
+		local top = header + theme.Spacing.SM + 2
+		self.root.Size = UDim2.fromOffset(self.width, if self.Minimized then header else self.height)
+		local bar = self.root:FindFirstChild("Header")
+		bar.Size = UDim2.new(1, 0, 0, header)
+		bar.Brand.Size = UDim2.fromOffset(0, header)
+		self.actions.Size = UDim2.fromOffset(0, header)
+		self.body.Position = UDim2.fromOffset(side + margin, top)
+		self.body.Size = UDim2.new(1, -side - margin * 2, 1, -top - footer - theme.Spacing.SM - 2)
+		sidebar(self, side)
+
+		local transparency = a.Transparency or 0
+		for _, frame in { self.root, bar, self.footer, self.sidebar } do
+			if frame then
+				frame.BackgroundTransparency = transparency
+			end
+		end
+		self.headerEdge.BackgroundTransparency = transparency
+		local edge = self.footer:FindFirstChild("Edge")
+		edge.BackgroundTransparency = transparency
+
+		for _, tab in self._tabs do
+			if tab.Button then
+				tab.Button.BackgroundColor3 = theme.Selected
+				if Config.Typography.NavSize then
+					tab.Button.TextSize = Config.Typography.NavSize
+				end
+			end
+			for _, section in tab._sections do
+				styleSection(theme, section, a)
+			end
+		end
+		local brand = bar.Brand
+		for _, child in brand:GetChildren() do
+			if child:IsA("TextLabel") and child.LayoutOrder == 2 then
+				child.TextSize = theme.Typography.AppTitle.Size
+			end
+		end
+		Styler.Tree(self.root, theme)
+		for _, control in self.ctx.Controls do
+			Styler.Control(control)
+		end
+		effects(self, a)
+		if a.WindowPosition and a.WindowPosition ~= self._position then
+			self._position = a.WindowPosition
+			self.center = Vector2.new(a.WindowPosition.X + self.width * self._scale / 2, a.WindowPosition.Y)
+			self:_layout()
+		elseif self.width ~= oldWidth or self.height ~= oldHeight then
+			self:_layout()
+		else
+			self:_moveTo(self.center.X, self.center.Y)
+		end
+	end
+
+	local rawNew = Window.new
+	function Window.new(options: any): any
+		if not Config.Animation.LogoIntro or Config.Animation.ReducedMotion or not Config.Animation.Enabled then
+			options = table.clone(options)
+			options.Intro = false
+		end
+		local self = rawNew(options)
+		self.ctx.Controls = {}
+		self._baseLayout = { width = self.width, height = self.height }
+		local scope = ThemeManager.NewScope(self.theme, self.gui)
+		self._scope = scope
+		self.animation._scope = scope
+		scope.animation = self.animation
+		scope.after = function(a)
+			relayout(self, a)
+		end
+		ThemeManager.Apply(scope)
+		return self
+	end
+
+	local rawTab = Window.CreateTab
+	function Window:CreateTab(name: string, options: any?): any
+		local tab = rawTab(self, name, options)
+		if tab.Button then
+			tab.Button.BackgroundColor3 = self.theme.Selected
+			Styler.Tree(tab.Button, self.theme)
+		end
+		local rawSection = tab.CreateSection
+		tab.CreateSection = function(t: any, config: any): any
+			local section = rawSection(t, config)
+			local a = setmetatable(table.clone(Config.Appearance), { __index = Config.Preset.Appearance })
+			styleSection(self.theme, section, a)
+			Styler.Tree(section.Instance, self.theme)
+			return section
+		end
+		return tab
+	end
+
+	local rawVisible, rawMinimized, rawDestroy = Window.SetVisible, Window.SetMinimized, Window.Destroy
+	function Window:SetVisible(visible: boolean)
+		rawVisible(self, visible)
+		if self.blur then
+			self.blur.Enabled = self.Visible
+		end
+		Notifications.SetHidden(not self.Visible)
+	end
+	function Window:SetMinimized(minimized: boolean)
+		rawMinimized(self, minimized)
+		if self.sidebar then
+			self.sidebar.Visible = not minimized
+		end
+	end
+	function Window:Destroy()
+		if self.Destroyed then
+			return
+		end
+		ThemeManager.Scopes[self._scope] = nil
+		if self.blur then
+			self.blur:Destroy()
+			self.blur = nil
+		end
+		Notifications.SetHidden(false)
+		rawDestroy(self)
+	end
+
+	local rawExport, rawImport = Window.ExportConfig, Window.ImportConfig
+	function Window:ExportConfig(): any
+		local data = rawExport(self)
+		for flag, value in data.Values do
+			if typeof(value) == "Color3" then
+				data.Values[flag] = { Color = value:ToHex() }
+			end
+		end
+		return data
+	end
+	function Window:ImportConfig(data: any): (boolean, string?)
+		local ok, err = rawImport(self, data)
+		if ok then
+			for flag, value in data.Values do
+				local control = self.state._flags[flag]
+				if control and type(value) == "table" and type(value.Color) == "string" and string.match(value.Color, "^%x%x%x%x%x%x$") then
+					control:Set(Color3.fromHex(value.Color))
+				end
+			end
+		end
+		return ok, err
+	end
+	return Window
+end)
+
+wrap("UNFLOW", function(Library, script, require)
+	local Config = require(script.Managers.ConfigurationManager)
+	local ThemeManager = require(script.Managers.ThemeManager)
+	local Notifications = require(script.Managers.NotificationManager)
+	local FontManager = require(script.Managers.FontManager)
+	local Typography = Library.Typography
+
+	Library.Version = "4.1.0"
+	Library.ThemeManager, Library.ConfigurationManager = ThemeManager, Config
+	Library.NotificationManager, Library.FontManager = Notifications, FontManager
+
+	local function merge(target: any, values: any)
+		for k, v in values do
+			target[k] = v
+		end
+	end
+
+	function Library:Notify(data: any): any
+		return Notifications.Notify(data)
+	end
+	function Library:SetNotificationConfig(config: any)
+		Notifications.Configure(config)
+	end
+	function Library:SetTheme(theme: any)
+		local colors = table.clone(theme)
+		if type(colors.Radius) == "number" then
+			Config.Appearance.Radius = colors.Radius
+			colors.Radius = nil
+		end
+		merge(Config.Theme, colors)
+		ThemeManager.RefreshAll()
+	end
+	function Library:SetAppearance(appearance: any)
+		merge(Config.Appearance, appearance)
+		ThemeManager.RefreshAll()
+	end
+	function Library:SetConfig(config: any)
+		local a, n = Config.Appearance, Config.Animation
+		for k, v in config do
+			if k == "AnimationSpeed" then
+				n.Speed = v
+			elseif k == "ReducedMotion" then
+				n.ReducedMotion = v
+			elseif k == "RoundedCorners" then
+				a.Square = not v
+			else
+				a[k] = v
+			end
+		end
+		ThemeManager.RefreshAll()
+	end
+	function Library:SetTypography(typography: any)
+		local t = table.clone(typography)
+		if t.Font == "IBMPlexSansThai" then
+			Config.Typography.Font, t.Font = nil, nil
+		end
+		merge(Config.Typography, t)
+		Typography.Refresh()
+		ThemeManager.RefreshAll()
+	end
+	function Library:SetAnimationConfig(config: any)
+		for k, v in config do
+			if k == "Easing" then
+				merge(Config.Animation.Easing, v)
+			elseif k == "EasingStyle" then
+				Config.Animation.EasingStyle = v
+				-- a global style replaces the per-kind defaults
+				for _, name in { "Default", "Open", "Close", "Dropdown", "Hover", "Toggle", "Logo", "Notification" } do
+					Config.Animation.Easing[name] = { Style = v }
+				end
+			else
+				Config.Animation[k] = v
+			end
+		end
+		ThemeManager.RefreshAll()
+	end
+	function Library:SetComponentStyle(kind: string, style: any)
+		Config.Components[kind] = Config.Components[kind] or {}
+		merge(Config.Components[kind], style)
+		ThemeManager.RefreshAll()
+	end
+
+	function Library:RegisterTheme(name: string, theme: any)
+		ThemeManager.Presets[name] = { Theme = table.clone(theme) }
+	end
+	function Library:RegisterPreset(name: string, preset: any)
+		ThemeManager.Presets[name] = preset
+	end
+	function Library:ApplyTheme(name: string): boolean
+		local preset = ThemeManager.Presets[name]
+		if not preset then
+			warn("[UNFLOW] unknown preset: " .. tostring(name))
+			return false
+		end
+		if preset.Theme then
+			Config.Preset.Theme = preset.Theme
+			table.clear(Config.Theme)
+		end
+		if preset.Appearance then
+			Config.Preset.Appearance = preset.Appearance
+		end
+		ThemeManager.RefreshAll()
+		return true
+	end
+	function Library:ExportTheme(): string?
+		local window = self._windows[1]
+		return if window then ThemeManager.Export(window.theme) else nil
+	end
+	function Library:ImportTheme(json: string): (boolean, string?)
+		local theme, err = ThemeManager.Import(json)
+		if not theme then
+			return false, err
+		end
+		self:SetTheme(theme)
+		return true, nil
+	end
+
+	local rawDestroy = Library.Destroy
+	function Library:Destroy()
+		rawDestroy(self)
+		Notifications.Destroy()
+	end
+	return Library
+end)
+end
+
+
 local Library = import(node("UNFLOW"))
 env.UNFLOW = Library
 
