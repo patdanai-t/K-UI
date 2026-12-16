@@ -1,11 +1,10 @@
--- UNFLOW single-file build v2 (original build + redesign patch merged; edit src/ instead)
 if not game:IsLoaded() then
 	game.Loaded:Wait()
 end
 
 local env = if type(getgenv) == "function" then getgenv() else _G
 if env.UNFLOW then
-	pcall(function() env.UNFLOW:Destroy() end) -- re-executing replaces the old window
+	pcall(function() env.UNFLOW:Destroy() end)
 	env.UNFLOW = nil
 end
 
@@ -36,12 +35,11 @@ local create = Helpers.Create
 
 local Button = Control.Extend()
 
--- Options: Title, Description, Callback, Color, Height, plus either Width (pixels) or WidthScale (0..1).
 function Button.new(ctx: any, parent: Instance, options: any): any
 	local theme = ctx.Theme
 	local typo = theme.Typography
 	local described = options.Description ~= nil
-	local height = options.Height or (if described then theme.Height.Button + 8 else theme.Height.Button)
+	local height = options.Height or (if described then theme.Height.Button + 12 else theme.Height.Button)
 	local self = Control.new(Button, ctx, parent, options, height)
 	self.Instance.Name = options.Title or "Button"
 	local idle = options.Color or theme.SurfaceSecondary
@@ -105,267 +103,6 @@ end
 return Button
 end
 
-factories["UNFLOW/Components/CircularControl"] = function(script, require)
-local Root = script.Parent.Parent
-local Control = require(Root.Core.Control)
-local Helpers = require(Root.Utilities.Helpers)
-local create = Helpers.Create
-
-local Geometry = require(Root.Utilities.Geometry)
-
-local DEFAULT_DIAMETER = 210
-local LABEL_BAND = 48 -- vertical room around the disc for the FRONT marker
-
--- Value = { Left = 0..180, Right = 0..180, Area = 0..100 }
-local CircularControl = Control.Extend()
-
-local function halfStep(rotationVisibleLeft: number): Instance
-	return create("UIGradient", {
-		Rotation = rotationVisibleLeft,
-		Transparency = NumberSequence.new({
-			NumberSequenceKeypoint.new(0, 0),
-			NumberSequenceKeypoint.new(0.5, 0),
-			NumberSequenceKeypoint.new(0.501, 1),
-			NumberSequenceKeypoint.new(1, 1),
-		}),
-	})
-end
-
-local function centered(parent: Instance, size: number, props: { [string]: any }?): any
-	local base: { [string]: any } = {
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromOffset(size, size),
-		BackgroundTransparency = 1,
-		Parent = parent,
-	}
-	for key, value in props or {} do
-		base[key] = value
-	end
-	return create("Frame", base, { Helpers.Round() })
-end
-
-local function hexGrid(parent: Instance, diameter: number, cell: number, color: Color3)
-	local layer = create("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 3, Parent = parent })
-	local width = math.sqrt(3) * cell
-	local center = diameter / 2
-	local row, y = 0, 0
-	while y <= diameter + cell do
-		local x = if row % 2 == 1 then width / 2 else 0
-		while x <= diameter + width do
-			if (x - center) ^ 2 + (y - center) ^ 2 <= (center + cell) ^ 2 then
-				-- three edges per cell are enough to tile the whole honeycomb
-				for _, angle in { 90, 150, 210 } do
-					local ox, oy = Geometry.OnCircle(angle, width / 2)
-					create("Frame", {
-						AnchorPoint = Vector2.new(0.5, 0.5),
-						Position = UDim2.fromOffset(x + ox, y + oy),
-						Size = UDim2.fromOffset(1, cell),
-						Rotation = angle - 90,
-						BackgroundColor3 = color,
-						BackgroundTransparency = 0.86,
-						Parent = layer,
-					})
-				end
-			end
-			x += width
-		end
-		y += cell * 1.5
-		row += 1
-	end
-end
-
-function CircularControl.new(ctx: any, parent: Instance, options: any): any
-	local theme = ctx.Theme
-	local diameter: number = options.Size or DEFAULT_DIAMETER
-	local self = Control.new(CircularControl, ctx, parent, options, diameter + LABEL_BAND)
-	local default = options.Default or {}
-	self.Value = {
-		Left = math.clamp(default.Left or 180, 0, 180),
-		Right = math.clamp(default.Right or 0, 0, 180),
-		Area = math.clamp(default.Area or 50, 0, 100),
-	}
-	self.Default = table.clone(self.Value)
-	self.diameter = diameter
-	self.minFill = options.MinFill or 0.7
-	local leftColor = options.LeftColor or theme.AccentSecondary
-	local rightColor = options.RightColor or theme.Warning
-	local leftFill = options.LeftFill or Color3.fromRGB(36, 128, 165)
-	local rightFill = options.RightFill or Color3.fromRGB(62, 66, 76)
-
-	local stage = centered(self.Instance, diameter)
-
-	-- glow: a few widening, fading strokes instead of an image asset
-	for index = 1, 3 do
-		local glow = centered(stage, diameter + index * 5)
-		local stroke = Helpers.Stroke(theme.Accent, 3, 0.82 + index * 0.05)
-		stroke.Parent = glow
-	end
-
-	local disc = create("CanvasGroup", {
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromOffset(diameter - 10, diameter - 10),
-		BackgroundColor3 = theme.Inset,
-		Parent = stage,
-	}, { Helpers.Round() })
-
-	local inner = diameter - 10
-	self.wedges = {}
-	for _, side in { "Left", "Right" } do
-		local isLeft = side == "Left"
-		local clip = create("Frame", {
-			Name = side,
-			BackgroundTransparency = 1,
-			ClipsDescendants = true,
-			Position = UDim2.fromScale(if isLeft then 0 else 0.5, 0),
-			Size = UDim2.fromScale(0.5, 1),
-			Parent = disc,
-		})
-		local circle = create("Frame", {
-			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.fromScale(if isLeft then 1 else 0, 0.5),
-			BackgroundColor3 = if isLeft then leftFill else rightFill,
-			Parent = clip,
-		}, { Helpers.Round() })
-		local gradient = halfStep(0) :: any
-		gradient.Parent = circle
-		self.wedges[side] = { circle = circle, gradient = gradient }
-	end
-
-	if options.ShowHexGrid ~= false then
-		hexGrid(disc, inner, options.HexSize or math.max(6, math.floor(diameter / 21)), theme.Text)
-	end
-	create("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0),
-		Position = UDim2.fromScale(0.5, 0),
-		Size = UDim2.new(0, 1, 1, 0),
-		BackgroundColor3 = theme.Text,
-		BackgroundTransparency = 0.65,
-		ZIndex = 4,
-		Parent = disc,
-	})
-
-	-- outer ring, one colored half per side
-	for _, side in { "Left", "Right" } do
-		local ring = centered(stage, diameter)
-		local stroke = Helpers.Stroke(if side == "Left" then leftColor else rightColor, 1.5)
-		stroke.Parent = ring
-		local gradient = halfStep(if side == "Left" then 0 else 180) :: any
-		gradient.Parent = stroke
-	end
-
-	centered(stage, 7, { BackgroundTransparency = 0, BackgroundColor3 = theme.Warning, ZIndex = 5 })
-
-	self.handles = {}
-	for _, side in { "Left", "Right" } do
-		self.handles[side] = centered(stage, 9, {
-			BackgroundTransparency = 0,
-			BackgroundColor3 = if side == "Left" then leftColor else rightColor,
-			ZIndex = 6,
-		})
-	end
-
-	local function direction(text: string, x: number, y: number, color: Color3, width: number)
-		self:Label({
-			Text = text,
-			FontFace = theme.Typography.Status.Font,
-			TextSize = theme.Typography.Status.Size,
-			TextColor3 = color,
-			TextXAlignment = Enum.TextXAlignment.Center,
-			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.new(0.5, x, 0.5, y),
-			Size = UDim2.fromOffset(width, 14),
-		})
-	end
-	local reach = diameter / 2 + 16
-	direction("FRONT", 0, -reach, theme.Text, 40)
-	direction("▼", 0, -reach + 9, theme.Text, 40)
-	direction("L", -reach, 0, leftColor, 16)
-	direction("R", reach, 0, rightColor, 16)
-
-	local hit = create("TextButton", {
-		Text = "",
-		BackgroundTransparency = 1,
-		Size = UDim2.fromScale(1, 1),
-		ZIndex = 8,
-		Parent = stage,
-	}, { Helpers.Round() })
-	self:Track(hit)
-	self.maid:Give(hit.InputBegan:Connect(function(input: InputObject)
-		if self.Disabled or options.Interactive == false then
-			return
-		end
-		local side: string? = nil
-		self:Drag(input, function(position: Vector3)
-			local origin, size = hit.AbsolutePosition, hit.AbsoluteSize
-			local dx = position.X - (origin.X + size.X / 2)
-			local dy = position.Y - (origin.Y + size.Y / 2)
-			if dx * dx + dy * dy < 16 then
-				return
-			end
-			local angle = Geometry.AngleFromTop(dx, dy)
-			if not side then
-				side = if angle < 0 then "Left" else "Right"
-			end
-			-- stay on the side where the drag started; snap to the nearer end if it crosses
-			local signed = if side == "Left" then -angle else angle
-			if signed < 0 then
-				signed = if math.abs(angle) > 90 then 180 else 0
-			end
-			self:Set({ [side :: string] = math.floor(signed + 0.5) })
-		end)
-	end))
-
-	self:_render()
-	if options.Visible == false then
-		self.Instance.Visible = false
-	end
-	return self:Ready()
-end
-
-function CircularControl:_render()
-	local value = self.Value
-	local fill = (self.diameter - 10) * (self.minFill + (1 - self.minFill) * value.Area / 100)
-	for _, side in { "Left", "Right" } do
-		local wedge = self.wedges[side]
-		wedge.circle.Size = UDim2.fromOffset(fill, fill)
-		wedge.circle.Visible = value[side] > 0
-		wedge.gradient.Rotation = Geometry.WedgeRotation(side :: any, value[side])
-		local signed = if side == "Left" then -value[side] else value[side]
-		local x, y = Geometry.OnCircle(signed, self.diameter / 2)
-		self.handles[side].Position = UDim2.new(0.5, x, 0.5, y)
-	end
-end
-
-function CircularControl:Get(): { [string]: number }
-	return table.clone(self.Value)
-end
-
--- Accepts a partial table, e.g. control:Set({ Left = 90 })
-function CircularControl:Set(patch: { [string]: number }, silent: boolean?)
-	local changed = false
-	for key, number in patch do
-		local max = if key == "Area" then 100 else 180
-		if self.Value[key] ~= nil and number == number then
-			local clamped = math.clamp(number, 0, max)
-			changed = changed or clamped ~= self.Value[key]
-			self.Value[key] = clamped
-		end
-	end
-	if changed then
-		self:_render()
-		self:Emit(self:Get(), silent)
-	end
-end
-
-function CircularControl:SetVisible(visible: boolean)
-	self.Instance.Visible = visible
-end
-
-return CircularControl
-end
-
 factories["UNFLOW/Components/Divider"] = function(script, require)
 local Root = script.Parent.Parent
 local Control = require(Root.Core.Control)
@@ -395,9 +132,8 @@ local Control = require(Root.Core.Control)
 local Helpers = require(Root.Utilities.Helpers)
 local create = Helpers.Create
 
--- Expands inline, so it is never clipped by the scrolling column.
 local Dropdown = Control.Extend()
-local ITEM = 24
+local ITEM = 28
 local LIST_GAP = 4
 
 function Dropdown.new(ctx: any, parent: Instance, options: any): any
@@ -519,8 +255,6 @@ local Formatter = require(Root.Utilities.Formatter)
 
 local Keybind = Control.Extend()
 
--- Value is an EnumItem (KeyCode or mouse UserInputType) or nil.
--- Options: Callback(key) on rebind, OnPress(), OnRelease() while the bound key is used.
 function Keybind.new(ctx: any, parent: Instance, options: any): any
 	local theme = ctx.Theme
 	local self = Control.new(Keybind, ctx, parent, options, theme.Height.Control)
@@ -642,7 +376,7 @@ local Label = Control.Extend()
 
 function Label.new(ctx: any, parent: Instance, options: any): any
 	local theme = ctx.Theme
-	local self = Control.new(Label, ctx, parent, options, 18)
+	local self = Control.new(Label, ctx, parent, options, 22)
 	self.text = self:Label({
 		Text = options.Text or options.Title or "",
 		TextColor3 = options.Color or theme.SubText,
@@ -793,7 +527,7 @@ local Icons = require(Root.Utilities.Icons)
 
 local Slider = Control.Extend()
 
-local ROW = 16 -- title row height
+local ROW = 20
 local THUMB = 12
 local TRACK = 3
 
@@ -839,7 +573,6 @@ function Slider.new(ctx: any, parent: Instance, options: any): any
 		end))
 	end
 
-	-- tall invisible hit area so touch users do not have to hit a 3px line
 	local hit = create("TextButton", {
 		Name = "Hit",
 		Text = "",
@@ -848,7 +581,6 @@ function Slider.new(ctx: any, parent: Instance, options: any): any
 		Size = UDim2.new(1, 0, 1, -ROW),
 		Parent = self.Instance,
 	})
-	-- the track is inset by half a thumb on each side, so the thumb never leaves the hit area
 	self.track = create("Frame", {
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
@@ -932,7 +664,7 @@ function Toggle.new(ctx: any, parent: Instance, options: any): any
 	local typo = theme.Typography
 	local size: Vector2 = options.Size or Vector2.new(30, 16)
 	local described = options.Description ~= nil
-	local self = Control.new(Toggle, ctx, parent, options, if described then 36 else theme.Height.Toggle)
+	local self = Control.new(Toggle, ctx, parent, options, if described then 44 else theme.Height.Toggle)
 	self.Value = options.Default == true
 	self.Default = self.Value
 	self.accent = options.AccentColor or theme.Accent
@@ -1025,7 +757,6 @@ function Animation.new(theme: any)
 	}, Animation)
 end
 
--- Cancels only the tweens that touch the same properties, and skips no-op tweens.
 function Animation:Play(instance: any, goal: { [string]: any }, duration: number?)
 	local active = self._active[instance]
 	if not active then
@@ -1076,12 +807,10 @@ function Animation:Play(instance: any, goal: { [string]: any }, duration: number
 	tween:Play()
 end
 
--- Sets values immediately, cancelling any tween that would overwrite them.
 function Animation:Set(instance: any, goal: { [string]: any })
 	self:Play(instance, goal, 0)
 end
 
--- Hover color plus optional press shrink for any GuiButton.
 function Animation:Interactive(maid: any, button: any, idle: () -> Color3, hover: () -> Color3, press: boolean?)
 	local scale: any = nil
 	if press then
@@ -1115,7 +844,6 @@ return Animation
 end
 
 factories["UNFLOW/Core/Container"] = function(script, require)
--- Component factory methods shared by columns, sections and rows.
 local Root = script.Parent.Parent
 local Helpers = require(Root.Utilities.Helpers)
 local Components = Root.Components
@@ -1164,7 +892,6 @@ for _, name in NAMES do
 	end
 end
 
--- Side-by-side layout. options = { Weights = { 2, 1 }, Gap = 8 }
 function Container:CreateRow(options: any?): any
 	local config = options or {}
 	local gap = config.Gap or self.ctx.Theme.Spacing.Small
@@ -1192,7 +919,6 @@ return Container
 end
 
 factories["UNFLOW/Core/Control"] = function(script, require)
--- Base class shared by every component.
 local Root = script.Parent.Parent
 local Maid = require(Root.Utilities.Maid)
 local Signal = require(Root.Utilities.Signal)
@@ -1201,7 +927,6 @@ local Helpers = require(Root.Utilities.Helpers)
 local Control = {}
 Control.__index = Control
 
--- ctx = { Theme, Animation, Input, State, Scale: () -> number }
 function Control.new(class: any, ctx: any, parent: Instance, options: any, height: number?): any
 	local self = setmetatable({
 		ctx = ctx,
@@ -1241,7 +966,6 @@ function Control:Label(props: { [string]: any }): any
 	return Helpers.Create("TextLabel", base)
 end
 
--- Drag that also stops the surrounding column from scrolling under a finger.
 function Control:Drag(input: InputObject, move: (Vector3) -> ())
 	local kind = input.UserInputType
 	if kind ~= Enum.UserInputType.MouseButton1 and kind ~= Enum.UserInputType.Touch then
@@ -1264,7 +988,6 @@ function Control:Track(button: any)
 	button.Active = not self.Disabled
 end
 
--- Finishes construction: registers stateful controls and applies Disabled.
 function Control:Ready()
 	if self.Get and self.options.Persist ~= false then
 		self.ctx.State:Register(self, self.options.Flag)
@@ -1292,7 +1015,6 @@ function Control:SetDisabled(disabled: boolean)
 	end
 	local veil = self._veil
 	if disabled and not veil then
-		-- translucent cover: dims the control and blocks its input
 		veil = Helpers.Create("TextButton", {
 			Name = "Veil",
 			Text = "",
@@ -1329,7 +1051,6 @@ return Control
 end
 
 factories["UNFLOW/Core/InputManager"] = function(script, require)
--- One set of UserInputService connections shared by every control.
 local UserInputService = game:GetService("UserInputService")
 local Maid = require(script.Parent.Parent.Utilities.Maid)
 local Helpers = require(script.Parent.Parent.Utilities.Helpers)
@@ -1405,7 +1126,6 @@ function InputManager:EndDrag()
 	end
 end
 
--- Only one key recording can be active; starting another cancels the previous one.
 function InputManager:Capture(owner: any, allowMouse: boolean, done: (EnumItem?) -> ())
 	self:CancelCapture()
 	self._capture = { owner = owner, allowMouse = allowMouse, done = done }
@@ -1419,7 +1139,6 @@ function InputManager:CancelCapture(owner: any?)
 	end
 end
 
--- bind = { key: () -> EnumItem?, pressed: () -> (), released: (() -> ())? }
 function InputManager:Bind(bind: any): () -> ()
 	self._binds[bind] = bind
 	return function()
@@ -1451,7 +1170,6 @@ function InputManager:_began(input: InputObject, processed: boolean)
 		if key == Enum.KeyCode.Escape or key == Enum.KeyCode.Backspace then
 			self:CancelCapture()
 		elseif key == Enum.UserInputType.MouseButton1 or (MOUSE_BUTTONS[key :: any] and not capture.allowMouse) then
-			-- left click always cancels; it is needed to operate the UI
 			self:CancelCapture()
 			self.Swallowing = true
 		elseif key ~= Enum.KeyCode.Unknown then
@@ -1489,7 +1207,6 @@ function InputManager:_ended(input: InputObject)
 		end
 	end
 	if self.Swallowing and MOUSE_BUTTONS[input.UserInputType] then
-		-- the click that ended a recording must not immediately start a new one
 		task.delay(0.05, function()
 			self.Swallowing = false
 		end)
@@ -1517,11 +1234,9 @@ local create = Helpers.Create
 
 local Section = {}
 
-local TITLE_HEIGHT = 18
-local DESCRIPTION_HEIGHT = 13
+local TITLE_HEIGHT = 22
+local DESCRIPTION_HEIGHT = 17
 
--- options: Title, Description, Collapsible, DefaultExpanded, Status (Color3),
--- Toggle = { Default, Callback, Flag }
 function Section.new(ctx: any, parent: Instance, options: any): any
 	local theme = ctx.Theme
 	local typo = theme.Typography
@@ -1542,8 +1257,6 @@ function Section.new(ctx: any, parent: Instance, options: any): any
 	})
 	maid:Give(card)
 
-	-- Fill = true: the card is at least as tall as its column (Size acts as the minimum while
-	-- AutomaticSize is on). Meant for the only card in a column, so both panels end level.
 	if options.Fill and parent:IsA("ScrollingFrame") then
 		local function stretch()
 			card.Size = UDim2.new(1, 0, 0, math.max(0, math.floor(parent.AbsoluteSize.Y / ctx.Scale()) - 2))
@@ -1687,7 +1400,6 @@ return Section
 end
 
 factories["UNFLOW/Core/StateManager"] = function(script, require)
--- Registry of value controls, for reset-all and reading values by flag.
 local StateManager = {}
 StateManager.__index = StateManager
 
@@ -1794,7 +1506,6 @@ function Tab.new(ctx: any, parent: Instance, name: string, options: any): any
 	}, Tab)
 end
 
--- options.Column = "Left" | "Right"; options.Half = true pairs two cards on one row.
 function Tab:CreateSection(options: any): any
 	if type(options) == "string" then
 		options = { Title = options }
@@ -1870,7 +1581,7 @@ local create = Helpers.Create
 local Window = {}
 Window.__index = Window
 
-local MARGIN = 8 -- minimum gap between the window and the screen edge when it is scaled to fit
+local MARGIN = 8
 
 function Window.new(options: any): any
 	local theme = Theme.Resolve(options.Theme)
@@ -1955,8 +1666,6 @@ function Window.new(options: any): any
 	return self
 end
 
--- Recomputes fit scale and keeps the window on screen. The first time the screen
--- has a real size, the window is centered; after that it stays where the user put it.
 function Window:_layout()
 	local view = self.gui.AbsoluteSize
 	self._scale = Geometry.FitScale(view.X, view.Y, self.width, self.height, MARGIN, self._userScale)
@@ -1978,7 +1687,6 @@ function Window:_moveTo(x: number, y: number)
 	self.root.Position = UDim2.fromOffset(x, y)
 end
 
--- Icon-only buttons are 26x26. With a label the button sizes itself to icon + text.
 function Window:_headerButton(icon: any, order: number, onClick: () -> (), label: string?): any
 	local theme = self.theme
 	local button = create("TextButton", {
@@ -2047,7 +1755,6 @@ function Window:_buildHeader()
 		Size = UDim2.new(1, 0, 0, theme.Height.Header),
 		Parent = self.root,
 	}, { Helpers.Corner(theme.Radius.Large) })
-	-- squares off the header's bottom corners and draws its divider; hidden while minimized
 	self.headerEdge = create("Frame", {
 		Name = "Edge",
 		BackgroundColor3 = theme.Header,
@@ -2098,7 +1805,6 @@ function Window:_buildHeader()
 	}, { Helpers.Round() })
 	self.indicatorText = text(options.Subtitle or "ONLINE", 4, typo.Status, theme.SubText)
 
-	-- navigation sits in the middle of the header; it stays hidden until there are two visible tabs
 	self.tabBar = create("Frame", {
 		Name = "Tabs",
 		BackgroundTransparency = 1,
@@ -2174,7 +1880,6 @@ function Window:_buildFooter()
 		Parent = self.root,
 	}, { Helpers.Corner(theme.Radius.Large) })
 	self.footer = footer
-	-- squares off the footer's top corners and draws its divider
 	create("Frame", {
 		Name = "Edge",
 		BackgroundColor3 = theme.Footer,
@@ -2229,7 +1934,6 @@ function Window:_buildFooter()
 	end))
 end
 
--- Touch users have no toggle key, so closing leaves a small button to reopen.
 function Window:_buildReopen()
 	local theme = self.theme
 	self.reopen = create("TextButton", {
@@ -2268,7 +1972,6 @@ function Window:_buildResizeGrip()
 	self.maid:Give(self.grip.InputBegan:Connect(function(input: InputObject)
 		local start = input.Position
 		local width, height = self.width, self.height
-		-- left edge stays put while the right edge follows the pointer
 		local leftEdge = self.center.X - width * self._scale / 2
 		local scale = self._scale
 		self.input:BeginDrag(input, function(position: Vector3)
@@ -2442,7 +2145,6 @@ function Window:Destroy()
 	end
 	self.Destroyed = true
 	self.Destroying:Fire()
-	-- input first, so held binds get their release callback while controls still exist
 	self.input:EndDrag()
 	self.input:ReleaseAll()
 	for _, tab in self._tabs do
@@ -2490,7 +2192,6 @@ return Formatter
 end
 
 factories["UNFLOW/Utilities/Geometry"] = function(script, require)
--- Pure math (screen space: +x right, +y down; angles in degrees). No Instances.
 local Geometry = {}
 
 function Geometry.Snap(value: number, min: number, max: number, step: number): number
@@ -2500,19 +2201,15 @@ function Geometry.Snap(value: number, min: number, max: number, step: number): n
 	value = math.clamp(value, min, max)
 	if step > 0 and value < max then
 		value = min + math.floor((value - min) / step + 0.5) * step
-		-- strip float drift such as 0.30000000000000004
 		value = math.floor(value * 1e6 + 0.5) / 1e6
 	end
 	return math.clamp(value, min, max)
 end
 
--- 0 is straight up, positive clockwise, range (-180, 180].
 function Geometry.AngleFromTop(dx: number, dy: number): number
 	return math.deg(math.atan2(dx, -dy))
 end
 
--- UIGradient.Rotation that reveals a wedge of `angle` degrees from the top,
--- for a gradient that is opaque on its first half and clipped to one side.
 function Geometry.WedgeRotation(side: "Left" | "Right", angle: number): number
 	if side == "Right" then
 		return angle
@@ -2520,7 +2217,6 @@ function Geometry.WedgeRotation(side: "Left" | "Right", angle: number): number
 	return 180 - angle
 end
 
--- Point on a circle, as offsets from its center.
 function Geometry.OnCircle(angle: number, radius: number): (number, number)
 	local rad = math.rad(angle)
 	return math.sin(rad) * radius, -math.cos(rad) * radius
@@ -2533,7 +2229,6 @@ function Geometry.FitScale(viewW: number, viewH: number, w: number, h: number, m
 	return math.max(0.1, math.min(userScale, (viewW - margin * 2) / w, (viewH - margin * 2) / h))
 end
 
--- Clamps a top-center anchored rectangle so it stays on screen.
 function Geometry.ClampTopCenter(x: number, y: number, w: number, h: number, viewW: number, viewH: number): (number, number)
 	local half = w / 2
 	local cx = if w >= viewW then viewW / 2 else math.clamp(x, half, viewW - half)
@@ -2604,7 +2299,6 @@ function Helpers.List(gap: number, direction: Enum.FillDirection?): Instance
 	})
 end
 
--- Developer callbacks are isolated so an error in one never breaks the control.
 function Helpers.Call(callback: any, ...: any)
 	if callback then
 		task.spawn(callback, ...)
@@ -2615,7 +2309,6 @@ return Helpers
 end
 
 factories["UNFLOW/Utilities/Icons"] = function(script, require)
--- Icons drawn from primitives, so no uploaded image assets are needed.
 local Helpers = require(script.Parent.Helpers)
 local create = Helpers.Create
 
@@ -2679,7 +2372,6 @@ end
 function Icons.Refresh(color: Color3): Frame
 	local icon = holder(14)
 	local stroke = ring(icon, color, 9)
-	-- a transparent slice in the stroke makes the gap of the circular arrow
 	Helpers.Create("UIGradient", {
 		Rotation = -45,
 		Transparency = NumberSequence.new({
@@ -2720,7 +2412,6 @@ function Icons.Gear(color: Color3): Frame
 	return icon
 end
 
--- Application mark: two crossed strokes with a center diamond.
 function Icons.Logo(primary: Color3, secondary: Color3): Frame
 	local icon = holder(24)
 	bar(icon, primary, 12, 12, 24, 3, 32)
@@ -2737,7 +2428,6 @@ function Icons.Logo(primary: Color3, secondary: Color3): Frame
 	return icon
 end
 
--- Recolors every part of an icon (used for hover states).
 function Icons.Tint(icon: Instance, color: Color3)
 	for _, child in icon:GetDescendants() do
 		if child:IsA("UIStroke") then
@@ -2752,7 +2442,6 @@ return Icons
 end
 
 factories["UNFLOW/Utilities/Maid"] = function(script, require)
--- Owns connections, instances, threads, functions and nested maids.
 local Maid = {}
 Maid.__index = Maid
 
@@ -2799,7 +2488,6 @@ return Maid
 end
 
 factories["UNFLOW/Utilities/Signal"] = function(script, require)
--- Pure Luau signal. Each listener runs on its own thread so one error cannot stop the rest.
 local Signal = {}
 Signal.__index = Signal
 
@@ -2838,7 +2526,6 @@ return Signal
 end
 
 factories["UNFLOW"] = function(script, require)
--- UNFLOW: client-side UI library. require() this from a LocalScript.
 local Window = require(script.Core.Window)
 
 local Library = { Version = "1.0.0", _windows = {} :: { any } }
@@ -2864,12 +2551,6 @@ end
 return Library
 end
 
--- UNFLOW redesign v2 patch.
--- INSERT this whole block into the single-file build directly ABOVE the line:
---     local Library = import(node("UNFLOW"))
--- Factories are only executed on import(), so later assignments to the same path override the originals.
--- Nothing here removes a public method; wrappers delegate to the original implementation.
-
 local function wrap(path: string, patch: (any, any, any) -> any)
 	local base = factories[path]
 	assert(base, "UNFLOW patch: base factory missing: " .. path)
@@ -2878,9 +2559,6 @@ local function wrap(path: string, patch: (any, any, any) -> any)
 	end
 end
 
-------------------------------------------------------------------------------------------
--- Core/Theme (full replacement; legacy token names preserved)
-------------------------------------------------------------------------------------------
 factories["UNFLOW/Core/Theme"] = function(script, require)
 	local Theme = {}
 
@@ -2897,19 +2575,19 @@ factories["UNFLOW/Core/Theme"] = function(script, require)
 		return {
 			Background = rgb(14, 15, 17),
 			Header = rgb(19, 20, 23),
-			Footer = rgb(17, 18, 21), -- not in the spec palette; chosen between Header and Input
-			Surface = rgb(25, 26, 30), -- Panel
-			SurfaceSecondary = rgb(30, 31, 35), -- PanelSecondary / Button
-			Inset = rgb(17, 18, 21), -- Input
+			Footer = rgb(17, 18, 21),
+			Surface = rgb(25, 26, 30),
+			SurfaceSecondary = rgb(30, 31, 35),
+			Inset = rgb(17, 18, 21),
 			Border = rgb(46, 48, 53),
-			BorderHover = rgb(68, 71, 78), -- not in the spec palette
-			Hover = rgb(39, 41, 46), -- ButtonHover
+			BorderHover = rgb(68, 71, 78),
+			Hover = rgb(39, 41, 46),
 			Text = rgb(240, 241, 244),
 			SubText = rgb(160, 163, 170),
 			Muted = rgb(112, 116, 124),
 			Accent = rgb(55, 155, 220),
 			AccentHover = rgb(75, 175, 235),
-			AccentSecondary = rgb(55, 195, 200), -- AccentCyan
+			AccentSecondary = rgb(55, 195, 200),
 			Success = rgb(65, 190, 145),
 			Warning = rgb(225, 175, 75),
 			Danger = rgb(225, 80, 100),
@@ -2917,12 +2595,10 @@ factories["UNFLOW/Core/Theme"] = function(script, require)
 
 			Spacing = {
 				XS = 4, SM = 8, MD = 10, LG = 12, XL = 16,
-				Tight = 4, Small = 6, Medium = 10, Large = 12, -- legacy names
+				Tight = 4, Small = 6, Medium = 10, Large = 12,
 			},
-			-- Small = ButtonRadius, Medium = PanelRadius
 			Radius = { Small = 6, Medium = 8, Large = 10 },
 
-			-- Thai text gets its weight bumped one step in Utilities/Typography (Regular->Medium, Medium->SemiBold)
 			Typography = {
 				AppTitle = { Font = fonts.Bold, Size = 16 },
 				Nav = { Font = fonts.Medium, Size = 11 },
@@ -2947,7 +2623,7 @@ factories["UNFLOW/Core/Theme"] = function(script, require)
 				ColumnSplit = 0.48,
 				Gutter = 8,
 				Margin = 10,
-				ContentWidth = 480, -- used by Tab option ContentWidth = true
+				ContentWidth = 480,
 			},
 			Stroke = 1,
 			Duration = { Fast = 0.12, Normal = 0.2, Slow = 0.28 },
@@ -2979,121 +2655,6 @@ factories["UNFLOW/Core/Theme"] = function(script, require)
 	return Theme
 end
 
-------------------------------------------------------------------------------------------
--- Utilities/Typography (new): Thai-aware font weights
-------------------------------------------------------------------------------------------
-factories["UNFLOW/Utilities/Typography"] = function(script, require)
-	local Typography = {}
-	-- ThaiFontFile: workspace path of a Thai .ttf you supply (UNKNOWN by default; see notes).
-	Typography.Config = { ThaiFontFile = nil :: string? }
-
-	local env = if type(getgenv) == "function" then getgenv() else _G
-	local function global(name: string): any
-		local value = env[name]
-		if type(value) == "function" then
-			return value
-		end
-		return nil
-	end
-
-	local resolved: string? = nil
-	local attempted = false
-
-	function Typography.Configure(config: { [string]: any })
-		for key, value in config do
-			Typography.Config[key] = value
-		end
-		resolved, attempted = nil, false
-	end
-
-	-- U+0E00..U+0E7F is E0 B8 80 .. E0 B9 BF in UTF-8.
-	function Typography.HasThai(text: string): boolean
-		return string.find(text, "\224[\184\185]") ~= nil
-	end
-
-	-- Builds a Roblox font-family JSON from the supplied TTF. Unverified in-game.
-	local function customFamily(): string?
-		if attempted then
-			return resolved
-		end
-		attempted = true
-		local file = Typography.Config.ThaiFontFile
-		if not file then
-			return nil
-		end
-		local isfile, writefile = global("isfile"), global("writefile")
-		local getAsset = global("getcustomasset") or global("getsynasset")
-		if not (isfile and writefile and getAsset) then
-			warn("[UNFLOW] ThaiFontFile set, but isfile/writefile/getcustomasset is unavailable; using default font")
-			return nil
-		end
-		if not isfile(file) then
-			warn("[UNFLOW] ThaiFontFile not found in workspace: " .. file)
-			return nil
-		end
-		local okFont, fontAsset = pcall(getAsset, file)
-		if not okFont or type(fontAsset) ~= "string" then
-			warn("[UNFLOW] getcustomasset failed for ThaiFontFile; using default font")
-			return nil
-		end
-		local faces = {}
-		for _, face in { { "Regular", 400 }, { "Medium", 500 }, { "SemiBold", 600 }, { "Bold", 700 } } do
-			table.insert(faces, { name = face[1], weight = face[2], style = "normal", assetId = fontAsset })
-		end
-		local json = game:GetService("HttpService"):JSONEncode({ name = "UNFLOWThai", faces = faces })
-		local familyPath = file .. ".family.json"
-		if not pcall(writefile, familyPath, json) then
-			warn("[UNFLOW] could not write font family json; using default font")
-			return nil
-		end
-		local okFamily, familyAsset = pcall(getAsset, familyPath)
-		if not okFamily or type(familyAsset) ~= "string" then
-			warn("[UNFLOW] getcustomasset failed for font family json; using default font")
-			return nil
-		end
-		resolved = familyAsset
-		return resolved
-	end
-
-	local function bumpWeight(weight: Enum.FontWeight): Enum.FontWeight
-		if weight == Enum.FontWeight.Regular or weight == Enum.FontWeight.Light or weight == Enum.FontWeight.ExtraLight or weight == Enum.FontWeight.Thin then
-			return Enum.FontWeight.Medium
-		elseif weight == Enum.FontWeight.Medium then
-			return Enum.FontWeight.SemiBold
-		elseif weight == Enum.FontWeight.SemiBold then
-			return Enum.FontWeight.Bold
-		end
-		return weight
-	end
-
-	function Typography.ThaiFace(base: Font): Font
-		local family = customFamily() or base.Family
-		return Font.new(family, bumpWeight(base.Weight), base.Style)
-	end
-
-	local bases = setmetatable({}, { __mode = "k" }) :: any
-	local isThai = setmetatable({}, { __mode = "k" }) :: any
-
-	-- Called for every TextLabel/TextButton/TextBox. The face set at creation is the English face;
-	-- whenever Text flips between Thai and non-Thai the face switches. A FontFace assigned after creation is not tracked.
-	function Typography.Bind(label: any)
-		bases[label] = label.FontFace
-		isThai[label] = false
-		local function refresh()
-			local thai = Typography.HasThai(label.Text)
-			if isThai[label] == thai then
-				return
-			end
-			isThai[label] = thai
-			label.FontFace = if thai then Typography.ThaiFace(bases[label]) else bases[label]
-		end
-		label:GetPropertyChangedSignal("Text"):Connect(refresh)
-		refresh()
-	end
-
-	return Typography
-end
-
 wrap("UNFLOW/Utilities/Helpers", function(Helpers, script, require)
 	local Typography = require(script.Parent.Typography)
 	local rawCreate = Helpers.Create
@@ -3107,13 +2668,9 @@ wrap("UNFLOW/Utilities/Helpers", function(Helpers, script, require)
 	return Helpers
 end)
 
-------------------------------------------------------------------------------------------
--- Managers/LogoManager (new): download once, cache in the executor workspace, reuse
-------------------------------------------------------------------------------------------
 factories["UNFLOW/Managers/LogoManager"] = function(script, require)
 	local LogoManager = {}
 
-	-- Exactly as supplied. Its ex= parameter is an expiry timestamp (see DecodeExpiry).
 	LogoManager.DefaultUrl = "https://media.discordapp.net/attachments/1531728306745905294/1582597718797451324/logo.png?ex=6b23547b&is=6b2202fb&hm=f2caa391f1bd23208a2b654ff7d96e508ead8218e5ebea52404c990b88238139&format=webp&quality=lossless&width=2048&height=683"
 	LogoManager.Folder = "UNFLOW/assets"
 	LogoManager.File = "logo.png"
@@ -3127,7 +2684,6 @@ factories["UNFLOW/Managers/LogoManager"] = function(script, require)
 		return nil
 	end
 
-	-- Pure helpers ------------------------------------------------------------------
 	function LogoManager.DetectImageKind(bytes: string): string?
 		if #bytes < 16 then
 			return nil
@@ -3154,7 +2710,6 @@ factories["UNFLOW/Managers/LogoManager"] = function(script, require)
 		return if hex then tonumber(hex, 16) else nil
 	end
 
-	-- Executor access ---------------------------------------------------------------
 	local function httpRequest(): any
 		local direct = global("request") or global("http_request")
 		if direct then
@@ -3189,7 +2744,6 @@ factories["UNFLOW/Managers/LogoManager"] = function(script, require)
 		return folder, folder .. "/" .. (settings.File or LogoManager.File)
 	end
 
-	-- Returns (asset, nil) or (nil, reason). Never substitutes another image.
 	function LogoManager.Load(config: any?): (string?, string?)
 		local url = (config and config.Url) or LogoManager.DefaultUrl
 		local folder, path = paths(config)
@@ -3224,7 +2778,6 @@ factories["UNFLOW/Managers/LogoManager"] = function(script, require)
 			return nil, table.concat(problems, "; ")
 		end
 
-		-- Roblox cannot display WebP, so ask the proxy for PNG first, then fall back to the URL as given.
 		local candidates = { LogoManager.RewriteFormat(url, "png") }
 		if candidates[1] ~= url then
 			table.insert(candidates, url)
@@ -3263,7 +2816,6 @@ factories["UNFLOW/Managers/LogoManager"] = function(script, require)
 		return nil, table.concat(problems, "; ")
 	end
 
-	-- Forget the cached file (used if you know it is bad).
 	function LogoManager.Invalidate(config: any?)
 		local _, path = paths(config)
 		local delfile, writefile = global("delfile"), global("writefile")
@@ -3277,9 +2829,6 @@ factories["UNFLOW/Managers/LogoManager"] = function(script, require)
 	return LogoManager
 end
 
-------------------------------------------------------------------------------------------
--- Compact components (wrappers; APIs unchanged)
-------------------------------------------------------------------------------------------
 wrap("UNFLOW/Components/Toggle", function(Toggle)
 	local rawNew = Toggle.new
 	function Toggle.new(ctx: any, parent: Instance, options: any): any
@@ -3322,9 +2871,6 @@ wrap("UNFLOW/Components/Dropdown", function(Dropdown)
 	return Dropdown
 end)
 
-------------------------------------------------------------------------------------------
--- Tab: ContentWidth (number or true) = single left-aligned compact column (Config-style pages)
-------------------------------------------------------------------------------------------
 wrap("UNFLOW/Core/Tab", function(Tab)
 	local rawNew = Tab.new
 	function Tab.new(ctx: any, parent: Instance, name: string, options: any): any
@@ -3343,10 +2889,6 @@ wrap("UNFLOW/Core/Tab", function(Tab)
 	return Tab
 end)
 
-------------------------------------------------------------------------------------------
--- Window: cached logo in the header, tighter tab padding
--- Options: Logo = false (keep old mark), LogoUrl, LogoSize (Vector2, default 76x26)
-------------------------------------------------------------------------------------------
 wrap("UNFLOW/Core/Window", function(Window, script, require)
 	local Helpers = require(script.Parent.Parent.Utilities.Helpers)
 	local LogoManager = require(script.Parent.Parent.Managers.LogoManager)
@@ -3383,7 +2925,7 @@ wrap("UNFLOW/Core/Window", function(Window, script, require)
 		local size: Vector2 = self.options.LogoSize or Vector2.new(76, 26)
 		slot:ClearAllChildren()
 		slot.Size = UDim2.fromOffset(size.X, size.Y)
-		title.Visible = false -- the image carries the wordmark; text returns only if the image fails
+		title.Visible = false
 		local image = Helpers.Create("ImageLabel", {
 			Name = "Logo",
 			BackgroundTransparency = 1,
@@ -3404,7 +2946,6 @@ wrap("UNFLOW/Core/Window", function(Window, script, require)
 			end
 		end
 
-		-- deferred so Window.new has finished building the footer before any result is reported
 		task.defer(function()
 			local asset, reason = LogoManager.Load({ Url = self.options.LogoUrl })
 			if self.Destroyed or not image.Parent then
@@ -3437,19 +2978,1188 @@ wrap("UNFLOW/Core/Window", function(Window, script, require)
 	return Window
 end)
 
-------------------------------------------------------------------------------------------
--- Root: expose helpers (UNFLOW.Typography.Configure{...}, UNFLOW.LogoManager)
-------------------------------------------------------------------------------------------
 wrap("UNFLOW", function(Library, script, require)
 	Library.Typography = require(script.Utilities.Typography)
 	Library.LogoManager = require(script.Managers.LogoManager)
 	return Library
 end)
 
+wrap("UNFLOW/Core/Theme", function(Theme)
+	local rawResolve = Theme.Resolve
+
+	local function applyV3(theme: any)
+		local face = Font.fromEnum(Enum.Font.GothamMedium)
+		theme.Font = { Regular = face, Medium = face, Bold = face }
+		theme.Typography = {
+			AppTitle = { Font = face, Size = 16 },
+			Nav = { Font = face, Size = 12 },
+			PageTitle = { Font = face, Size = 14 },
+			Section = { Font = face, Size = 14 },
+			Component = { Font = face, Size = 13 },
+			Body = { Font = face, Size = 12 },
+			Description = { Font = face, Size = 11 },
+			Button = { Font = face, Size = 12 },
+			Value = { Font = face, Size = 12 },
+			Status = { Font = face, Size = 11 },
+		}
+		theme.TextSize = { Small = 11, Body = 13, Title = 14, Brand = 16 }
+		theme.Height = { Header = 44, Footer = 36, Control = 32, Button = 36, Slider = 40, Toggle = 28, Dropdown = 36 }
+		theme.ToggleSize = Vector2.new(38, 20)
+	end
+
+	function Theme.Resolve(source: any): { [string]: any }
+		local theme = rawResolve(if type(source) == "string" then source else nil)
+		applyV3(theme)
+		if type(source) == "table" then
+			for key, value in source do
+				if type(value) == "table" and type(theme[key]) == "table" then
+					for inner, innerValue in value do
+						theme[key][inner] = innerValue
+					end
+				else
+					theme[key] = value
+				end
+			end
+		end
+		return theme
+	end
+	return Theme
+end)
+
+factories["UNFLOW/Utilities/Typography"] = function(script, require)
+	local Typography = {}
+
+	Typography.Config = {
+		ThaiFontFile = "UNFLOW/assets/IBMPlexSansThai-Medium.ttf",
+		ThaiFontUrl = nil :: string?,
+		Fallback = Font.fromEnum(Enum.Font.GothamMedium),
+		ThaiLineHeight = 1.2,
+	}
+
+	local env = if type(getgenv) == "function" then getgenv() else _G
+	local function global(name: string): any
+		local value = env[name]
+		if type(value) == "function" then
+			return value
+		end
+		return nil
+	end
+
+	function Typography.HasThai(text: string): boolean
+		return string.find(text, "\224[\184\185]") ~= nil
+	end
+
+	function Typography.ThaiSize(size: number): number
+		if size >= 16 then
+			return size
+		end
+		return size + 1
+	end
+
+	function Typography.DetectFontFile(bytes: string): boolean
+		if #bytes < 12 then
+			return false
+		end
+		local tag = string.sub(bytes, 1, 4)
+		return tag == "\0\1\0\0" or tag == "true" or tag == "OTTO"
+	end
+
+	local function httpRequest(): any
+		local direct = global("request") or global("http_request")
+		if direct then
+			return direct
+		end
+		for _, name in { "syn", "http", "fluxus" } do
+			local library = env[name]
+			if type(library) == "table" and type(library.request) == "function" then
+				return library.request
+			end
+		end
+		return nil
+	end
+
+	local function ensureFolderOf(file: string)
+		local isfolder, makefolder = global("isfolder"), global("makefolder")
+		if not (isfolder and makefolder) then
+			return
+		end
+		local folder = string.match(file, "^(.*)/[^/]*$")
+		if not folder then
+			return
+		end
+		local built = ""
+		for part in string.gmatch(folder, "[^/]+") do
+			built = if built == "" then part else built .. "/" .. part
+			if not isfolder(built) then
+				pcall(makefolder, built)
+			end
+		end
+	end
+
+	local resolved: string? = nil
+	local attempted = false
+
+	local function customFamily(): string?
+		if attempted then
+			return resolved
+		end
+		attempted = true
+		local file = Typography.Config.ThaiFontFile
+		if not file then
+			return nil
+		end
+		local isfile, writefile, readfile = global("isfile"), global("writefile"), global("readfile")
+		local getAsset = global("getcustomasset") or global("getsynasset")
+		if not (isfile and writefile and readfile and getAsset) then
+			warn("[UNFLOW] font: executor lacks isfile/writefile/readfile/getcustomasset; using fallback font")
+			return nil
+		end
+
+		if not isfile(file) then
+			local url = Typography.Config.ThaiFontUrl
+			if not url then
+				warn("[UNFLOW] font: " .. file .. " not found and ThaiFontUrl is not set; using fallback font")
+				return nil
+			end
+			local request = httpRequest()
+			if not request then
+				warn("[UNFLOW] font: executor has no HTTP request function; using fallback font")
+				return nil
+			end
+			local okCall, response = pcall(request, { Url = url, Method = "GET" })
+			if not okCall or type(response) ~= "table" or type(response.Body) ~= "string" or not Typography.DetectFontFile(response.Body) then
+				warn("[UNFLOW] font: download failed or the response is not a TTF/OTF; using fallback font")
+				return nil
+			end
+			ensureFolderOf(file)
+			if not pcall(writefile, file, response.Body) then
+				warn("[UNFLOW] font: could not save the downloaded font; using fallback font")
+				return nil
+			end
+		end
+
+		local okRead, bytes = pcall(readfile, file)
+		if not okRead or type(bytes) ~= "string" or not Typography.DetectFontFile(bytes) then
+			warn("[UNFLOW] font: " .. file .. " is not a valid TTF/OTF; using fallback font")
+			return nil
+		end
+		local okFont, fontAsset = pcall(getAsset, file)
+		if not okFont or type(fontAsset) ~= "string" or fontAsset == "" then
+			warn("[UNFLOW] font: getcustomasset failed on the font file; using fallback font")
+			return nil
+		end
+		local json = game:GetService("HttpService"):JSONEncode({
+			name = "UNFLOWPlexThai",
+			faces = { { name = "Medium", weight = 500, style = "normal", assetId = fontAsset } },
+		})
+		local familyPath = file .. ".family.json"
+		if not pcall(writefile, familyPath, json) then
+			warn("[UNFLOW] font: could not write the family json; using fallback font")
+			return nil
+		end
+		local okFamily, familyAsset = pcall(getAsset, familyPath)
+		if not okFamily or type(familyAsset) ~= "string" or familyAsset == "" then
+			warn("[UNFLOW] font: getcustomasset failed on the family json; using fallback font")
+			return nil
+		end
+		resolved = familyAsset
+		return resolved
+	end
+
+	function Typography.Face(): Font
+		local family = customFamily()
+		if family then
+			return Font.new(family, Enum.FontWeight.Medium, Enum.FontStyle.Normal)
+		end
+		return Typography.Config.Fallback
+	end
+
+	function Typography.ThaiFace(_base: Font?): Font
+		return Typography.Face()
+	end
+
+	local records = setmetatable({}, { __mode = "k" }) :: any
+
+	function Typography.Bind(label: any)
+		if records[label] then
+			return
+		end
+		local record: any = { base = label.TextSize, applied = -1, thai = false }
+		records[label] = record
+		function record.apply()
+			local thai = Typography.HasThai(label.Text)
+			record.thai = thai
+			local size = if thai then Typography.ThaiSize(record.base) else record.base
+			record.applied = size
+			label.FontFace = Typography.Face()
+			label.TextSize = size
+			label.LineHeight = if thai then Typography.Config.ThaiLineHeight else 1
+		end
+		label:GetPropertyChangedSignal("Text"):Connect(function()
+			if Typography.HasThai(label.Text) ~= record.thai then
+				record.apply()
+			end
+		end)
+		label:GetPropertyChangedSignal("TextSize"):Connect(function()
+			if label.TextSize ~= record.applied then
+				record.base = label.TextSize
+				record.apply()
+			end
+		end)
+		record.apply()
+	end
+
+	function Typography.Refresh()
+		for _, record in records do
+			record.apply()
+		end
+	end
+
+	function Typography.Configure(config: { [string]: any })
+		for key, value in config do
+			Typography.Config[key] = value
+		end
+		resolved, attempted = nil, false
+		Typography.Refresh()
+	end
+
+	return Typography
+end
+
+wrap("UNFLOW/Utilities/Geometry", function(Geometry)
+	function Geometry.PlacePopup(ax: number, ay: number, aw: number, ah: number, w: number, h: number, viewW: number, viewH: number, margin: number, gap: number): (number, number)
+		local cx = ax + aw - w / 2
+		local minX, maxX = w / 2 + margin, viewW - w / 2 - margin
+		if minX > maxX then
+			cx = viewW / 2
+		else
+			cx = math.clamp(cx, minX, maxX)
+		end
+		local y = ay + ah + gap
+		if y + h > viewH - margin then
+			y = ay - gap - h
+		end
+		y = math.clamp(y, margin, math.max(margin, viewH - h - margin))
+		return cx, y
+	end
+
+	function Geometry.DomeCircle(angle: number, radius: number, depth: number, maxRadius: number): (number, number)
+		local t = radius * math.cos(math.rad(angle)) - depth
+		if t >= -1e-6 then
+			return maxRadius - depth, maxRadius
+		end
+		local center = (depth * depth - radius * radius) / (2 * t)
+		local r = center + depth
+		if r > maxRadius then
+			return maxRadius - depth, maxRadius
+		end
+		return center, r
+	end
+	return Geometry
+end)
+
+wrap("UNFLOW/Utilities/Formatter", function(Formatter)
+	function Formatter.KeyToString(key: EnumItem?): string?
+		if not key then
+			return nil
+		end
+		return (if key.EnumType == Enum.KeyCode then "KeyCode." else "UserInputType.") .. key.Name
+	end
+
+	function Formatter.KeyFromString(text: any): EnumItem?
+		if type(text) ~= "string" then
+			return nil
+		end
+		local kind, name = string.match(text, "^(%a+)%.(%w+)$")
+		if kind == "KeyCode" then
+			local ok, item = pcall(function()
+				return (Enum.KeyCode :: any)[name]
+			end)
+			return if ok then item else nil
+		elseif kind == "UserInputType" then
+			local ok, item = pcall(function()
+				return (Enum.UserInputType :: any)[name]
+			end)
+			return if ok then item else nil
+		end
+		return nil
+	end
+	return Formatter
+end)
+
+wrap("UNFLOW/Utilities/Icons", function(Icons, script, require)
+	local Helpers = require(script.Parent.Helpers)
+	function Icons.Dots(color: Color3): Frame
+		local icon: any = Helpers.Create("Frame", {
+			Name = "Icon",
+			BackgroundTransparency = 1,
+			Size = UDim2.fromOffset(14, 14),
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+		})
+		for index = 0, 2 do
+			Helpers.Create("Frame", {
+				Name = "Ink",
+				BackgroundColor3 = color,
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.fromOffset(7, 2.5 + index * 4.5),
+				Size = UDim2.fromOffset(3, 3),
+				Parent = icon,
+			}, { Helpers.Round() })
+		end
+		return icon
+	end
+	return Icons
+end)
+
+wrap("UNFLOW/Core/InputManager", function(InputManager)
+	local UserInputService = game:GetService("UserInputService")
+	local rawBegan = InputManager._began
+
+	function InputManager:CaptureKey(owner: any, allowMouse: boolean, done: (any) -> ())
+		self:Capture(owner, allowMouse, done)
+		if self._capture then
+			self._capture.managed = true
+		end
+	end
+
+	function InputManager:_began(input: InputObject, processed: boolean)
+		local capture = self._capture
+		if capture and capture.managed then
+			if UserInputService:GetFocusedTextBox() then
+				return
+			end
+			if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == Enum.KeyCode.Escape then
+				self._capture = nil
+				capture.done(false)
+				return
+			end
+		end
+		rawBegan(self, input, processed)
+	end
+	return InputManager
+end)
+
+factories["UNFLOW/Managers/KeybindPopup"] = function(script, require)
+	local Root = script.Parent.Parent
+	local Helpers = require(Root.Utilities.Helpers)
+	local Maid = require(Root.Utilities.Maid)
+	local Formatter = require(Root.Utilities.Formatter)
+	local Geometry = require(Root.Utilities.Geometry)
+	local SegmentedControl = require(Root.Components.SegmentedControl)
+	local create = Helpers.Create
+
+	local KeybindPopup = {}
+
+	local WIDTH, HEIGHT = 204, 172
+	local EDGE, GAP, PAD = 8, 4, 12
+	local current: any = nil
+
+	local function label(parent: Instance, theme: any, props: { [string]: any }): any
+		local base: { [string]: any } = {
+			BackgroundTransparency = 1,
+			FontFace = theme.Font.Medium,
+			TextSize = 11,
+			TextColor3 = theme.SubText,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			Parent = parent,
+		}
+		for key, value in props do
+			base[key] = value
+		end
+		return create("TextLabel", base)
+	end
+
+	function KeybindPopup.IsOpenFor(owner: any): boolean
+		return current ~= nil and current.owner == owner
+	end
+
+	function KeybindPopup.Refresh(owner: any)
+		if current and current.owner == owner then
+			current.refresh()
+		end
+	end
+
+	function KeybindPopup.Close(instant: boolean?)
+		local popup = current
+		if not popup then
+			return
+		end
+		current = nil
+		local owner = popup.owner
+		owner.ctx.Input:CancelCapture(owner)
+		owner.Capturing = false
+		popup.backdrop:Destroy()
+		if owner._onMenuState then
+			owner:_onMenuState(false)
+		end
+		if instant then
+			popup.maid:Destroy()
+			return
+		end
+		local theme = owner.ctx.Theme
+		owner.ctx.Animation:Play(popup.group, { GroupTransparency = 1 }, theme.Duration.Fast)
+		owner.ctx.Animation:Play(popup.uiScale, { Scale = popup.scale * 0.94 }, theme.Duration.Fast)
+		task.delay(theme.Duration.Fast, function()
+			popup.maid:Destroy()
+		end)
+	end
+
+	function KeybindPopup.Open(owner: any, anchor: GuiObject)
+		KeybindPopup.Close(true)
+		local ctx = owner.ctx
+		local theme = ctx.Theme
+		local gui = anchor:FindFirstAncestorOfClass("ScreenGui")
+		if not gui then
+			return
+		end
+		local maid = Maid.new()
+		local scale = ctx.Scale()
+		local view = gui.AbsoluteSize
+
+		local probe = create("Frame", { BackgroundTransparency = 1, Size = UDim2.fromOffset(0, 0), Parent = gui })
+		local origin = probe.AbsolutePosition
+		probe:Destroy()
+		local anchorPos = anchor.AbsolutePosition - origin
+		local anchorSize = anchor.AbsoluteSize
+		local centerX, top = Geometry.PlacePopup(
+			anchorPos.X, anchorPos.Y, anchorSize.X, anchorSize.Y,
+			WIDTH * scale, HEIGHT * scale, view.X, view.Y, EDGE, GAP
+		)
+
+		local backdrop = maid:Give(create("TextButton", {
+			Name = "KeybindBackdrop",
+			Text = "",
+			BackgroundTransparency = 1,
+			Size = UDim2.fromScale(1, 1),
+			ZIndex = 100,
+			Parent = gui,
+		}))
+		maid:Give(backdrop.InputBegan:Connect(function(input: InputObject)
+			local kind = input.UserInputType
+			if kind == Enum.UserInputType.MouseButton1 or kind == Enum.UserInputType.MouseButton2 or kind == Enum.UserInputType.Touch then
+				KeybindPopup.Close()
+			end
+		end))
+
+		local group = maid:Give(create("CanvasGroup", {
+			Name = "KeybindPopup",
+			AnchorPoint = Vector2.new(0.5, 0),
+			Position = UDim2.fromOffset(centerX, top),
+			Size = UDim2.fromOffset(WIDTH, HEIGHT),
+			BackgroundColor3 = theme.Surface,
+			GroupTransparency = 1,
+			ZIndex = 101,
+			Parent = gui,
+		}, { Helpers.Corner(theme.Radius.Medium), Helpers.Stroke(theme.Border) }))
+		local uiScale = create("UIScale", { Scale = scale * 0.94, Parent = group })
+
+		label(group, theme, {
+			Text = "Keybind Settings",
+			TextSize = 12,
+			TextColor3 = theme.Text,
+			Position = UDim2.fromOffset(PAD, 10),
+			Size = UDim2.new(1, -PAD * 2, 0, 20),
+		})
+		label(group, theme, { Text = "Key", Position = UDim2.fromOffset(PAD, 34), Size = UDim2.new(1, -PAD * 2, 0, 14) })
+
+		local field = create("TextButton", {
+			Name = "KeyField",
+			Position = UDim2.fromOffset(PAD, 50),
+			Size = UDim2.new(1, -PAD * 2, 0, 28),
+			BackgroundColor3 = theme.Inset,
+			FontFace = theme.Font.Medium,
+			TextSize = theme.TextSize.Body,
+			TextColor3 = theme.SubText,
+			Text = "",
+			Parent = group,
+		}, { Helpers.Corner(theme.Radius.Small) })
+		local fieldStroke = Helpers.Stroke(theme.Border)
+		fieldStroke.Parent = field
+		ctx.Animation:Interactive(maid, field, function()
+			return theme.Inset
+		end, function()
+			return theme.Hover
+		end)
+
+		label(group, theme, { Text = "Mode", Position = UDim2.fromOffset(PAD, 86), Size = UDim2.new(1, -PAD * 2, 0, 14) })
+		local segmented = SegmentedControl.new(ctx, group, {
+			Options = { "Toggle", "Hold" },
+			Default = owner.KeyMode,
+			Persist = false,
+			Callback = function(mode: string)
+				owner:SetKeybind(owner.BoundKey, mode)
+			end,
+		})
+		segmented.Instance.Position = UDim2.fromOffset(PAD, 102)
+		segmented.Instance.Size = UDim2.new(1, -PAD * 2, 0, theme.Height.Control)
+		maid:Give(segmented)
+
+		label(group, theme, {
+			Text = "Press ESC to clear the assigned key.",
+			TextWrapped = true,
+			TextTruncate = Enum.TextTruncate.None,
+			TextYAlignment = Enum.TextYAlignment.Top,
+			Position = UDim2.fromOffset(PAD, 142),
+			Size = UDim2.new(1, -PAD * 2, 0, 24),
+		})
+
+		local function refresh()
+			local key = owner.BoundKey
+			if owner.Capturing then
+				field.Text = "Press any key..."
+				field.TextColor3 = theme.Text
+				fieldStroke.Color = theme.Accent
+			elseif key then
+				field.Text = Formatter.Key(key)
+				field.TextColor3 = theme.Text
+				fieldStroke.Color = theme.Border
+			else
+				field.Text = "Press a key..."
+				field.TextColor3 = theme.SubText
+				fieldStroke.Color = theme.Border
+			end
+			segmented:Set(owner.KeyMode, true)
+		end
+
+		maid:Give(field.Activated:Connect(function()
+			if ctx.Input.Swallowing then
+				return
+			end
+			if owner.Capturing then
+				ctx.Input:CancelCapture(owner)
+				return
+			end
+			owner.Capturing = true
+			ctx.Input:CaptureKey(owner, true, function(result: any)
+				owner.Capturing = false
+				if result == false then
+					owner:SetKeybind(nil)
+				elseif result then
+					owner:SetKeybind(result)
+				end
+				refresh()
+			end)
+			refresh()
+		end))
+
+		current = { owner = owner, maid = maid, group = group, uiScale = uiScale, scale = scale, backdrop = backdrop, refresh = refresh }
+		refresh()
+		if owner._onMenuState then
+			owner:_onMenuState(true)
+		end
+		ctx.Animation:Play(group, { GroupTransparency = 0 }, theme.Duration.Normal)
+		ctx.Animation:Play(uiScale, { Scale = scale }, theme.Duration.Normal)
+	end
+
+	function KeybindPopup.Toggle(owner: any, anchor: GuiObject)
+		if KeybindPopup.IsOpenFor(owner) then
+			KeybindPopup.Close()
+		else
+			KeybindPopup.Open(owner, anchor)
+		end
+	end
+
+	return KeybindPopup
+end
+
+wrap("UNFLOW/Components/Toggle", function(Toggle, script, require)
+	local Root = script.Parent.Parent
+	local Helpers = require(Root.Utilities.Helpers)
+	local Formatter = require(Root.Utilities.Formatter)
+	local Icons = require(Root.Utilities.Icons)
+	local KeybindPopup = require(Root.Managers.KeybindPopup)
+	local create = Helpers.Create
+
+	local DOTS, GAP, CHIP_H, CHIP_MIN, CHIP_MAX = 24, 6, 22, 32, 52
+	local rawNew = Toggle.new
+	local rawSetDisabled = Toggle.SetDisabled
+
+	local function validKey(key: any): boolean
+		if typeof(key) ~= "EnumItem" then
+			return false
+		end
+		if key.EnumType == Enum.KeyCode then
+			return key ~= Enum.KeyCode.Unknown
+		end
+		return key == Enum.UserInputType.MouseButton2 or key == Enum.UserInputType.MouseButton3
+	end
+
+	function Toggle.new(ctx: any, parent: Instance, options: any): any
+		local self = rawNew(ctx, parent, options)
+		self:_initKeybind()
+		if options.KeybindMenu ~= false and options.Title ~= "" then
+			self:_buildKeybindUI()
+		end
+		return self
+	end
+
+	function Toggle:_initKeybind()
+		local options = self.options
+		if options.Keybind ~= nil and not validKey(options.Keybind) then
+			warn("[UNFLOW] Toggle '" .. tostring(options.Title) .. "': unsupported Keybind ignored")
+		end
+		self.BoundKey = if validKey(options.Keybind) then options.Keybind else nil
+		self.KeyMode = if options.KeyMode == "Hold" then "Hold" else "Toggle"
+		self.Capturing = false
+		self._bind = {
+			key = function()
+				if self.Disabled or self.Capturing then
+					return nil
+				end
+				return self.BoundKey
+			end,
+			pressed = function()
+				if self.KeyMode == "Hold" then
+					self:Set(true)
+				else
+					self:Set(not self.Value)
+				end
+			end,
+			released = function()
+				if self.KeyMode == "Hold" then
+					self:Set(false)
+				end
+			end,
+		}
+		self.maid:Give(self.ctx.Input:Bind(self._bind))
+		self.maid:Give(function()
+			if KeybindPopup.IsOpenFor(self) then
+				KeybindPopup.Close(true)
+			end
+		end)
+	end
+
+	function Toggle:_buildKeybindUI()
+		local ctx, theme = self.ctx, self.theme
+		local icon = Icons.Dots(theme.SubText)
+		local dots = create("TextButton", {
+			Name = "KeybindMenu",
+			Text = "",
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.fromScale(1, 0.5),
+			Size = UDim2.fromOffset(DOTS, DOTS),
+			BackgroundColor3 = theme.Hover,
+			BackgroundTransparency = 1,
+			Parent = self.Instance,
+		}, { Helpers.Corner(theme.Radius.Small), icon })
+		local chip = create("TextButton", {
+			Name = "KeyChip",
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -(DOTS + GAP), 0.5, 0),
+			Size = UDim2.fromOffset(CHIP_MIN, CHIP_H),
+			BackgroundColor3 = theme.SurfaceSecondary,
+			FontFace = theme.Font.Medium,
+			TextSize = theme.TextSize.Small,
+			TextColor3 = theme.SubText,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			Text = "",
+			Parent = self.Instance,
+		}, { Helpers.Corner(theme.Radius.Small), Helpers.Stroke(theme.Border) })
+		self.dots, self.dotsIcon, self.chip = dots, icon, chip
+		self:Track(dots)
+		self:Track(chip)
+
+		self.maid:Give(dots.MouseEnter:Connect(function()
+			if dots.Active then
+				ctx.Animation:Play(dots, { BackgroundTransparency = 0 }, theme.Duration.Fast)
+				Icons.Tint(icon, theme.Text)
+			end
+		end))
+		self.maid:Give(dots.MouseLeave:Connect(function()
+			if not self._menuOpen then
+				ctx.Animation:Play(dots, { BackgroundTransparency = 1 }, theme.Duration.Fast)
+				Icons.Tint(icon, theme.SubText)
+			end
+		end))
+		self.maid:Give(dots.Activated:Connect(function()
+			if not self.Disabled then
+				KeybindPopup.Toggle(self, dots)
+			end
+		end))
+		self.maid:Give(chip.Activated:Connect(function()
+			if not self.Disabled then
+				KeybindPopup.Toggle(self, dots)
+			end
+		end))
+		self:_renderKeybind()
+	end
+
+	function Toggle:_onMenuState(open: boolean)
+		self._menuOpen = open
+		if not self.dots then
+			return
+		end
+		self.ctx.Animation:Play(self.dots, { BackgroundTransparency = if open then 0 else 1 }, self.theme.Duration.Fast)
+		Icons.Tint(self.dotsIcon, if open then self.theme.Text else self.theme.SubText)
+	end
+
+	function Toggle:_renderKeybind()
+		local chip = self.chip
+		if not chip then
+			return
+		end
+		local text = Formatter.Key(self.BoundKey)
+		local width = math.clamp(10 + #text * 7, CHIP_MIN, CHIP_MAX)
+		chip.Text = text
+		chip.TextColor3 = if self.BoundKey then self.theme.SubText else self.theme.Muted
+		chip.Size = UDim2.fromOffset(width, CHIP_H)
+		local reserved = DOTS + GAP + width + GAP
+		self.track.Position = UDim2.new(1, -reserved, 0.5, 0)
+		local trackWidth = self.track.Size.X.Offset
+		for _, child in self.Instance:GetChildren() do
+			if child:IsA("TextLabel") then
+				child.Size = UDim2.new(1, -(reserved + trackWidth + 8), child.Size.Y.Scale, child.Size.Y.Offset)
+			end
+		end
+	end
+
+	function Toggle:SetKeybind(key: EnumItem?, mode: string?, silent: boolean?)
+		if key ~= nil and not validKey(key) then
+			warn("[UNFLOW] SetKeybind: unsupported key ignored")
+			return
+		end
+		if mode ~= nil and mode ~= "Toggle" and mode ~= "Hold" then
+			warn("[UNFLOW] SetKeybind: mode must be 'Toggle' or 'Hold'")
+			return
+		end
+		self.ctx.Input:_release(self._bind)
+		self.BoundKey = key
+		if mode then
+			self.KeyMode = mode
+		end
+		self:_renderKeybind()
+		KeybindPopup.Refresh(self)
+		if not silent then
+			Helpers.Call(self.options.OnKeybindChanged, self.BoundKey, self.KeyMode)
+		end
+	end
+
+	function Toggle:GetKeybind(): (EnumItem?, string)
+		return self.BoundKey, self.KeyMode
+	end
+
+	function Toggle:SetDisabled(disabled: boolean)
+		if disabled and self._bind then
+			self.ctx.Input:_release(self._bind)
+		end
+		rawSetDisabled(self, disabled)
+	end
+	return Toggle
+end)
+
+wrap("UNFLOW/Core/StateManager", function(StateManager, script, require)
+	local Formatter = require(script.Parent.Parent.Utilities.Formatter)
+
+	function StateManager:SnapshotKeybinds(): { [string]: any }
+		local out = {}
+		for flag, control in self._flags do
+			if control.GetKeybind then
+				local key, mode = control:GetKeybind()
+				out[flag] = { Key = Formatter.KeyToString(key) or "", Mode = mode }
+			end
+		end
+		return out
+	end
+
+	function StateManager:RestoreKeybinds(data: any)
+		if type(data) ~= "table" then
+			return
+		end
+		for flag, entry in data do
+			local control = self._flags[flag]
+			if control and control.SetKeybind and type(entry) == "table" then
+				control:SetKeybind(Formatter.KeyFromString(entry.Key), entry.Mode)
+			end
+		end
+	end
+	return StateManager
+end)
+
+wrap("UNFLOW/Core/Window", function(Window, script, require)
+	local KeybindPopup = require(script.Parent.Parent.Managers.KeybindPopup)
+	local rawVisible, rawSelect, rawMinimized, rawDestroy = Window.SetVisible, Window.SelectTab, Window.SetMinimized, Window.Destroy
+
+	function Window:SetVisible(visible: boolean)
+		if not visible then
+			KeybindPopup.Close(true)
+		end
+		return rawVisible(self, visible)
+	end
+	function Window:SelectTab(tab: any)
+		KeybindPopup.Close(true)
+		return rawSelect(self, tab)
+	end
+	function Window:SetMinimized(minimized: boolean)
+		KeybindPopup.Close(true)
+		return rawMinimized(self, minimized)
+	end
+	function Window:Destroy()
+		KeybindPopup.Close(true)
+		return rawDestroy(self)
+	end
+
+	function Window:GetKeybinds(): { [string]: any }
+		return self.state:SnapshotKeybinds()
+	end
+	function Window:SetKeybinds(data: any)
+		self.state:RestoreKeybinds(data)
+	end
+	return Window
+end)
+
+factories["UNFLOW/Components/CircularControl"] = function(script, require)
+	local Root = script.Parent.Parent
+	local Control = require(Root.Core.Control)
+	local Helpers = require(Root.Utilities.Helpers)
+	local Geometry = require(Root.Utilities.Geometry)
+	local create = Helpers.Create
+
+	local DEFAULT_DIAMETER = 210
+	local LABEL_BAND = 48
+	local SIDE_BAND = 24
+	local RING_PAD = 8
+	local DOME_DEPTH = 0.3
+	local DOME_MAX = 8
+	local SIDES = { "Left", "Right" }
+
+	local CircularControl = Control.Extend()
+
+	local function halfStep(rotation: number, inverted: boolean?): any
+		local first = if inverted then 1 else 0
+		local second = if inverted then 0 else 1
+		return create("UIGradient", {
+			Rotation = rotation,
+			Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, first),
+				NumberSequenceKeypoint.new(0.5, first),
+				NumberSequenceKeypoint.new(0.501, second),
+				NumberSequenceKeypoint.new(1, second),
+			}),
+		})
+	end
+
+	local function centered(parent: Instance, size: number, props: { [string]: any }?): any
+		local base: { [string]: any } = {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(size, size),
+			BackgroundTransparency = 1,
+			Parent = parent,
+		}
+		for key, value in props or {} do
+			base[key] = value
+		end
+		return create("Frame", base, { Helpers.Round() })
+	end
+
+	local function hexGrid(parent: Instance, diameter: number, cell: number, color: Color3, transparency: number)
+		local layer = create("Frame", { Name = "Honeycomb", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 3, Parent = parent })
+		local width = math.sqrt(3) * cell
+		local center = diameter / 2
+		local row, y = 0, 0
+		while y <= diameter + cell do
+			local x = if row % 2 == 1 then width / 2 else 0
+			while x <= diameter + width do
+				if (x - center) ^ 2 + (y - center) ^ 2 <= (center + cell) ^ 2 then
+					for _, angle in { 90, 150, 210 } do
+						local ox, oy = Geometry.OnCircle(angle, width / 2)
+						create("Frame", {
+							AnchorPoint = Vector2.new(0.5, 0.5),
+							Position = UDim2.fromOffset(x + ox, y + oy),
+							Size = UDim2.fromOffset(1, cell),
+							Rotation = angle - 90,
+							BackgroundColor3 = color,
+							BackgroundTransparency = transparency,
+							Parent = layer,
+						})
+					end
+				end
+				x += width
+			end
+			y += cell * 1.5
+			row += 1
+		end
+	end
+
+	function CircularControl.new(ctx: any, parent: Instance, options: any): any
+		local theme = ctx.Theme
+		local diameter: number = options.Size or DEFAULT_DIAMETER
+		local inner = diameter - 10
+		local radius = inner / 2
+		local baseW, baseH = diameter + SIDE_BAND * 2, diameter + LABEL_BAND
+		local self = Control.new(CircularControl, ctx, parent, options, baseH)
+		local default = options.Default or {}
+		self.Value = {
+			Left = math.clamp(default.Left or 180, 0, 180),
+			Right = math.clamp(default.Right or 0, 0, 180),
+			Area = math.clamp(default.Area or 50, 0, 100),
+		}
+		self.Default = table.clone(self.Value)
+		self.diameter = diameter
+		self.minFill = options.MinFill or 0.7
+		self.animated = options.Animated ~= false
+
+		local leftColor = options.LeftColor or Color3.fromRGB(70, 190, 205)
+		local rightColor = options.RightColor or Color3.fromRGB(224, 98, 120)
+		local ringColor = options.RingColor or Color3.fromRGB(232, 185, 70)
+		local leftFill = options.LeftFill or Color3.fromRGB(40, 140, 175)
+		local rightFill = options.RightFill or Color3.fromRGB(176, 72, 92)
+		local markerColor = options.MarkerColor or Color3.fromRGB(240, 243, 247)
+		local domeColor = options.DomeColor or Color3.fromRGB(38, 40, 47)
+
+		local canvas = create("Frame", {
+			Name = "Canvas",
+			BackgroundTransparency = 1,
+			AnchorPoint = Vector2.new(0.5, 0),
+			Position = UDim2.fromScale(0.5, 0),
+			Size = UDim2.fromOffset(baseW, baseH),
+			Parent = self.Instance,
+		})
+		local canvasScale = create("UIScale", { Parent = canvas })
+		local function refit()
+			local available = self.Instance.AbsoluteSize.X / ctx.Scale()
+			local factor = if options.Fit ~= false and available > 0 then math.min(1, available / baseW) else 1
+			canvasScale.Scale = factor
+			local size = self.Instance.Size
+			self.Instance.Size = UDim2.new(size.X.Scale, size.X.Offset, 0, math.floor(baseH * factor + 0.5))
+		end
+		self.maid:Give(self.Instance:GetPropertyChangedSignal("AbsoluteSize"):Connect(refit))
+
+		local stage = centered(canvas, diameter)
+
+		for index = 1, 3 do
+			local glow = centered(stage, diameter + index * 5)
+			Helpers.Stroke(options.GlowColor or ringColor, 3, 0.86 + index * 0.04).Parent = glow
+		end
+
+		local disc = create("CanvasGroup", {
+			Name = "Disc",
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(inner, inner),
+			BackgroundColor3 = options.DiscColor or theme.Inset,
+			Parent = stage,
+		}, { Helpers.Round() })
+
+		self.wedges, self.domes, self.arcs, self.handles = {}, {}, {}, {}
+		for _, side in SIDES do
+			local isLeft = side == "Left"
+			local anchorX = if isLeft then 1 else 0
+			local clip = create("Frame", {
+				Name = side,
+				BackgroundTransparency = 1,
+				ClipsDescendants = true,
+				Position = UDim2.fromScale(if isLeft then 0 else 0.5, 0),
+				Size = UDim2.fromScale(0.5, 1),
+				Parent = disc,
+			})
+			local wedge = create("Frame", {
+				Name = "Sector",
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.fromScale(anchorX, 0.5),
+				BackgroundColor3 = if isLeft then leftFill else rightFill,
+				BackgroundTransparency = options.SectorTransparency or 0.3,
+				Parent = clip,
+			}, { Helpers.Round() })
+			local wedgeGradient = halfStep(0)
+			wedgeGradient.Parent = wedge
+			self.wedges[side] = { circle = wedge, gradient = wedgeGradient }
+
+			local dome = create("Frame", {
+				Name = "Dome",
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.fromScale(anchorX, 0.5),
+				Size = UDim2.fromOffset(inner, inner),
+				BackgroundColor3 = domeColor,
+				Parent = clip,
+			}, { Helpers.Round(), Helpers.Stroke(theme.Text, 1, 0.88) })
+			self.domes[side] = dome
+		end
+
+		if options.ShowHexGrid ~= false then
+			hexGrid(disc, inner, options.HexSize or math.max(6, math.floor(diameter / 21)), theme.Text, 1 - (options.HexOpacity or 0.14))
+		end
+		create("Frame", {
+			Name = "Divider",
+			AnchorPoint = Vector2.new(0.5, 0),
+			Position = UDim2.fromScale(0.5, 0),
+			Size = UDim2.new(0, 1, 0, radius * (1 - DOME_DEPTH)),
+			BackgroundColor3 = theme.Text,
+			BackgroundTransparency = 0.65,
+			ZIndex = 4,
+			Parent = disc,
+		})
+
+		local depthFrame = centered(stage, inner, { ZIndex = 2 })
+		Helpers.Stroke(Color3.new(0, 0, 0), 3, 0.55).Parent = depthFrame
+
+		for _, side in SIDES do
+			local isLeft = side == "Left"
+			local clip = create("Frame", {
+				Name = side .. "Ring",
+				BackgroundTransparency = 1,
+				ClipsDescendants = true,
+				AnchorPoint = Vector2.new(if isLeft then 1 else 0, 0.5),
+				Position = UDim2.fromScale(0.5, 0.5),
+				Size = UDim2.fromOffset(diameter / 2 + RING_PAD, diameter + RING_PAD * 2),
+				ZIndex = 3,
+				Parent = stage,
+			})
+			local function arc(color: Color3, thickness: number, inverted: boolean): any
+				local circle = centered(clip, diameter, { Position = UDim2.fromScale(if isLeft then 1 else 0, 0.5) })
+				local stroke = Helpers.Stroke(color, thickness)
+				stroke.Parent = circle
+				local gradient = halfStep(0, inverted)
+				gradient.Parent = stroke
+				return gradient
+			end
+			self.arcs[side] = {
+				sector = arc(if isLeft then leftColor else rightColor, 2, false),
+				lower = arc(ringColor, 2.5, true),
+			}
+		end
+
+		for _, side in SIDES do
+			local handle = centered(stage, 9, {
+				BackgroundTransparency = 0,
+				BackgroundColor3 = if side == "Left" then leftColor else rightColor,
+				ZIndex = 6,
+			})
+			Helpers.Stroke(markerColor, 1, 0.35).Parent = handle
+			self.handles[side] = handle
+		end
+		centered(stage, 5, {
+			Position = UDim2.new(0.5, 0, 0.5, -radius * DOME_DEPTH),
+			BackgroundTransparency = 0,
+			BackgroundColor3 = markerColor,
+			ZIndex = 6,
+		})
+		local core = centered(stage, 15, { ZIndex = 5 })
+		Helpers.Stroke(theme.Warning, 1, 0.65).Parent = core
+		centered(stage, 7, { BackgroundTransparency = 0, BackgroundColor3 = theme.Warning, ZIndex = 6 })
+
+		local function mark(text: string, x: number, y: number, color: Color3, width: number, size: number?)
+			self:Label({
+				Parent = canvas,
+				Text = text,
+				FontFace = theme.Typography.Status.Font,
+				TextSize = size or theme.Typography.Status.Size,
+				TextColor3 = color,
+				TextXAlignment = Enum.TextXAlignment.Center,
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.new(0.5, x, 0.5, y),
+				Size = UDim2.fromOffset(width, 14),
+			})
+		end
+		local reach = diameter / 2 + 16
+		mark("FRONT", 0, -reach, theme.Text, 44)
+		mark("▲", 0, -reach + 10, markerColor, 20, 9)
+		mark("L", -reach, 0, leftColor, 16)
+		mark("R", reach, 0, rightColor, 16)
+
+		local hit = create("TextButton", {
+			Text = "",
+			BackgroundTransparency = 1,
+			Size = UDim2.fromScale(1, 1),
+			ZIndex = 8,
+			Parent = stage,
+		}, { Helpers.Round() })
+		self:Track(hit)
+		self.maid:Give(hit.InputBegan:Connect(function(input: InputObject)
+			if self.Disabled or options.Interactive == false then
+				return
+			end
+			local side: string? = nil
+			self:Drag(input, function(position: Vector3)
+				local origin, size = hit.AbsolutePosition, hit.AbsoluteSize
+				local dx = position.X - (origin.X + size.X / 2)
+				local dy = position.Y - (origin.Y + size.Y / 2)
+				if dx * dx + dy * dy < 16 then
+					return
+				end
+				local angle = Geometry.AngleFromTop(dx, dy)
+				if not side then
+					side = if angle < 0 then "Left" else "Right"
+				end
+				local signed = if side == "Left" then -angle else angle
+				if signed < 0 then
+					signed = if math.abs(angle) > 90 then 180 else 0
+				end
+				self:Set({ [side :: string] = math.floor(signed + 0.5) })
+			end)
+		end))
+
+		self:_render(true)
+		refit()
+		if options.Visible == false then
+			self.Instance.Visible = false
+		end
+		return self:Ready()
+	end
+
+	function CircularControl:_render(instant: boolean?)
+		local value = self.Value
+		local animation = self.ctx.Animation
+		local duration = if instant or not self.animated then 0 else self.theme.Duration.Fast
+		local inner = self.diameter - 10
+		local radius = inner / 2
+		local fill = inner * (self.minFill + (1 - self.minFill) * value.Area / 100)
+		local depth = radius * DOME_DEPTH
+		for _, side in SIDES do
+			local isLeft = side == "Left"
+			local angle = value[side]
+			local rotation = Geometry.WedgeRotation(side :: any, angle)
+			local wedge = self.wedges[side]
+			wedge.circle.Visible = angle > 0
+			animation:Play(wedge.circle, { Size = UDim2.fromOffset(fill, fill) }, duration)
+			animation:Play(wedge.gradient, { Rotation = rotation }, duration)
+			animation:Play(self.arcs[side].sector, { Rotation = rotation }, duration)
+			animation:Play(self.arcs[side].lower, { Rotation = rotation }, duration)
+
+			local center, domeRadius = Geometry.DomeCircle(angle, radius, depth, radius * DOME_MAX)
+			animation:Play(self.domes[side], {
+				Size = UDim2.fromOffset(domeRadius * 2, domeRadius * 2),
+				Position = UDim2.new(if isLeft then 1 else 0, 0, 0.5, center),
+			}, duration)
+
+			local signed = if isLeft then -angle else angle
+			local x, y = Geometry.OnCircle(signed, self.diameter / 2)
+			animation:Play(self.handles[side], { Position = UDim2.new(0.5, x, 0.5, y) }, duration)
+		end
+	end
+
+	function CircularControl:Get(): { [string]: number }
+		return table.clone(self.Value)
+	end
+
+	function CircularControl:Set(patch: { [string]: number }, silent: boolean?)
+		local changed = false
+		for key, number in patch do
+			local max = if key == "Area" then 100 else 180
+			if self.Value[key] ~= nil and number == number then
+				local clamped = math.clamp(number, 0, max)
+				changed = changed or clamped ~= self.Value[key]
+				self.Value[key] = clamped
+			end
+		end
+		if changed then
+			self:_render()
+			self:Emit(self:Get(), silent)
+		end
+	end
+
+	function CircularControl:SetVisible(visible: boolean)
+		self.Instance.Visible = visible
+	end
+
+	return CircularControl
+end
+
 local Library = import(node("UNFLOW"))
 env.UNFLOW = Library
 
--- use the executor's UI container when it offers one, otherwise PlayerGui
 local createWindow = Library.CreateWindow
 function Library:CreateWindow(options)
 	local settings = if options then table.clone(options) else {}
